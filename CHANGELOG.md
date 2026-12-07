@@ -6,6 +6,26 @@
 
 ---
 
+## 2026-12-07 — v0.26-r3.0 HDL テスト大幅拡充（符号付き演算・式境界・`always` 構文・構文診断・再合成・TD4 命令実行）および潜在バグ 7 件修正
+
+### 実施内容
+
+- **HDL テストスイート拡充（131 → 146 件）** (`tests/hdl_comprehensive.test.ts`, `tests/hdl_editor_diagnostics.test.ts`):
+  - **符号付き演算**: `signed` / `$signed` / `$unsigned` の比較・算術右シフト `>>>`（定数／変数）・論理右シフト `>>`・符号付き加減乗算・単項マイナス・符号拡張の実シミュレーション検証を追加しました。
+  - **Verilog / SV 式・構文境界**: 多ビット `&&`/`||`/`!` vs `&`/`|`/`~`、単独／ネストビット複製 `{4{a}}`・`{{4{a[3]}}, a}`、インデックス付きパートセレクト `[base +: 4]` / `[7 -: 4]`、全リダクション演算子、`casez` / `casex` ワイルドカード優先照合を検証しました。
+  - **`always` 関連構文**: `always_comb` / `always @*`（デフォルト上書き・ネスト `if/else if`・`case`）、`always_latch`（1-bit / 4-bit 透明 `D_LATCH` の透過と保持）、`always_ff`（同期リセット・非ゼロ初期値・多レジスタ FSM 遷移）を検証しました。
+  - **インプレース再合成**: `resynthesizeCircuitFromHdl` でのポート追加・削除・ビット幅拡張、および `resynthesizeHdlProject` での外部スタブ→実体モジュール昇格と `circuitId` 保持を検証しました。
+  - **静的構文診断の網羅＆誤検知防止**: 全エラー規則の個別テストに加え、複雑な正当 SV（複数行 `assign`, `casez`, `always_latch`, `generate for`, パラメータ付きインスタンス, コメント／文字列内の疑似キーワード）および実世界フィクスチャ（`adc_test.v`, `atan_cordic.v`, `tb_cic_decimator.sv`）での誤検知 0 件を検証しました。
+  - **TD4 CPU 実命令実行 E2E**: `docs/test_hdl/td4/` 実モジュールへカスタム ROM プログラム（`MOV A, 3` → `ADD A, 4` → `MOV B, A+2` → `OUT B+1` → `HALT`）を載せて実クロック駆動し、`OUT_port = 10` と `HALT` 停止維持を検証しました。
+- **テスト拡充で発見した HDL 合成・診断の潜在バグ 7 件を修正** (`src/core/hdl.ts`, `src/core/hdlDiagnostics.ts`):
+  - `always_latch` を組合せ代入ではなく本物の透明 `D_LATCH` ゲートへ合成するよう修正。
+  - 多ビットの論理演算子 `&&` / `||` が 1-bit ブール値へ正規化されずビット演算扱いになっていた不具合を修正。
+  - `casez` / `casex` のワイルドカード（`?`, `z`, `x`）をビットマスク比較へ展開するよう修正。
+  - `case` 文のマージ条件（`val !== baseFallback` → `val !== expr`）を修正し、事前デフォルト代入＋`default:` 上書き時に通常分岐がスキップされる不具合を解消。
+  - `expandConcatItems` が単独ビット複製 `{N{x}}` を展開できていなかった不具合を修正。
+  - `$signed()` による元ネットの符号属性汚染と `$unsigned()`・符号付き加算拡張の不整合を解消。
+  - `hdlDiagnostics.ts` が `real` / `realtime` / `string` 等の SV 型宣言を構文エラーと誤検知していた不具合を修正。
+
 ## 2026-12-04 — v0.26-r2.1 `LogicFlow-Suite.code-workspace` 運用向けにワークスペース連携ルールを `AGENTS.md` へ統合
 
 ### 実施内容

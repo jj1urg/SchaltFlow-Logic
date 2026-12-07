@@ -176,4 +176,179 @@ describe('HDL Static Syntax Diagnostics Validator', () => {
     expect(res.warnings.some((w) => w.includes('missing_sig') && w.includes('.b'))).toBe(true);
     expect(res.warnings.some((w) => w.includes('.ghost_port') && w.includes('u1'))).toBe(true);
   });
+
+  it('8. detects every core syntax error rule (empty source, unclosed comment/string, bracket mismatch, stray end/endcase, bad operators, missing ternary colon, missing header semicolon)', () => {
+    // Empty source
+    expect(validateHdlSource('   \n  ').some((d) => d.severity === 'error')).toBe(true);
+
+    // No module definition
+    expect(validateHdlSource('wire a; assign a = 1;').some((d) => d.severity === 'error')).toBe(
+      true,
+    );
+
+    // Unclosed block comment
+    const unclosedComment = 'module m;\n  /* comment never closes\nendmodule';
+    expect(
+      validateHdlSource(unclosedComment).some(
+        (d) => d.severity === 'error' && d.line === 2 && d.message.includes('/*'),
+      ),
+    ).toBe(true);
+
+    // Unclosed string literal
+    const unclosedString = 'module m;\n  initial $display("unterminated);\nendmodule';
+    expect(
+      validateHdlSource(unclosedString).some(
+        (d) => d.severity === 'error' && d.line === 2 && d.message.includes('"'),
+      ),
+    ).toBe(true);
+
+    // Bracket mismatch `( ]` and stray `)`
+    const mismatchBracket =
+      'module m (input logic a, output logic y);\n  assign y = (a];\nendmodule';
+    expect(
+      validateHdlSource(mismatchBracket).some(
+        (d) => d.severity === 'error' && d.line === 2 && d.message.includes('括弧の不一致'),
+      ),
+    ).toBe(true);
+
+    const strayClose = 'module m (input logic a, output logic y);\n  assign y = a);\nendmodule';
+    expect(validateHdlSource(strayClose).some((d) => d.severity === 'error' && d.line === 2)).toBe(
+      true,
+    );
+
+    // Stray `end` and unclosed `case`
+    const strayEnd = 'module m (input logic a, output logic y);\n  assign y = a;\n  end\nendmodule';
+    expect(validateHdlSource(strayEnd).some((d) => d.severity === 'error' && d.line === 3)).toBe(
+      true,
+    );
+
+    const unclosedCase = [
+      'module m (input logic [1:0] s, output logic y);',
+      '  always_comb begin',
+      '    case (s)',
+      "      2'd0: y = 1'b0;",
+      '  end',
+      'endmodule',
+    ].join('\n');
+    expect(validateHdlSource(unclosedCase).some((d) => d.severity === 'error')).toBe(true);
+
+    // Leading invalid operator, consecutive operators, missing ternary `:`, empty assign LHS/RHS
+    const leadOp = 'module m (input logic a, output logic y);\n  assign y = * a;\nendmodule';
+    expect(validateHdlSource(leadOp).some((d) => d.severity === 'error' && d.line === 2)).toBe(
+      true,
+    );
+
+    const dblOp =
+      'module m (input logic a, input logic b, output logic y);\n  assign y = a + * b;\nendmodule';
+    expect(validateHdlSource(dblOp).some((d) => d.severity === 'error' && d.line === 2)).toBe(true);
+
+    const badTernary =
+      'module m (input logic s, input logic a, output logic y);\n  assign y = s ? a;\nendmodule';
+    expect(
+      validateHdlSource(badTernary).some(
+        (d) => d.severity === 'error' && d.line === 2 && d.message.includes('三項演算子'),
+      ),
+    ).toBe(true);
+
+    const noEqAssign = 'module m (input logic a, output logic y);\n  assign y;\nendmodule';
+    expect(validateHdlSource(noEqAssign).some((d) => d.severity === 'error' && d.line === 2)).toBe(
+      true,
+    );
+
+    const missingHeaderSemi =
+      'module m (input logic a, output logic y)\n  assign y = a;\nendmodule';
+    expect(
+      validateHdlSource(missingHeaderSemi).some((d) => d.severity === 'error' && d.line === 1),
+    ).toBe(true);
+  });
+
+  it('9. produces ZERO false-positive errors on complex valid SV constructs (multi-line assign, casez, always_latch, generate, parameterized instances, keywords in comments/strings)', () => {
+    const complexValidSv = `
+      /* module fake_mod ( begin case ( [ { */
+      // endmodule end endcase ) ] }
+      module leaf_adder #(parameter WIDTH = 8) (
+        input  logic signed [WIDTH-1:0] a,
+        input  logic signed [WIDTH-1:0] b,
+        output logic signed [WIDTH-1:0] s
+      );
+        assign s = a + b;
+      endmodule
+
+      module top_complex #(
+        parameter int N = 4,
+        localparam int W = 8
+      ) (
+        input  logic              clk,
+        input  logic              rst_n,
+        input  logic              en,
+        input  logic [3:0]        req,
+        input  logic signed [7:0] x,
+        input  logic signed [7:0] y,
+        output logic signed [7:0] sum_out,
+        output logic [1:0]        prio_out,
+        output logic [7:0]        latch_q,
+        output logic [3:0]        gen_inv
+      );
+        // Multi-line continuous assignment with nested ternary & replication
+        wire [7:0] muxed =
+          (req[3]) ? x :
+          (req[2]) ? y :
+                     {{4{req[0]}}, req};
+
+        // Parameterized instantiation
+        leaf_adder #(.WIDTH(W)) u_leaf (
+          .a(x),
+          .b(y),
+          .s(sum_out)
+        );
+
+        // casez inside always_comb
+        always_comb begin
+          casez (req)
+            4'b1???: prio_out = 2'd3;
+            4'b01??: prio_out = 2'd2;
+            4'b001?: prio_out = 2'd1;
+            default: prio_out = 2'd0;
+          endcase
+        end
+
+        // always_latch
+        always_latch begin
+          if (en) latch_q = muxed;
+        end
+
+        // generate for block
+        genvar gi;
+        generate
+          for (gi = 0; gi < N; gi = gi + 1) begin : g_inv
+            assign gen_inv[gi] = ~req[gi];
+          end
+        endgenerate
+
+        // Non-synthesizable display with keywords inside string literal
+        initial begin
+          $display("module begin ( ) [ endcase");
+        end
+      endmodule
+    `;
+    const diags = validateHdlSource(complexValidSv);
+    const errs = diags.filter((d) => d.severity === 'error');
+    expect(errs, `Unexpected false-positive errors: ${JSON.stringify(errs)}`).toEqual([]);
+
+    // Also verify additional real-world fm_ip & fm_hdl fixtures have zero false-positive errors
+    for (const rel of [
+      'docs/test_hdl/fm_ip/adc_test.v',
+      'docs/test_hdl/fm_ip/atan_cordic.v',
+      'docs/test_hdl/fm_hdl/tb_cic_decimator.sv',
+    ]) {
+      const full = path.resolve(process.cwd(), rel);
+      if (fs.existsSync(full)) {
+        const content = fs.readFileSync(full, 'utf8');
+        const fileErrs = validateHdlSource(content).filter((d) => d.severity === 'error');
+        expect(fileErrs, `False-positive errors in ${rel}: ${JSON.stringify(fileErrs)}`).toEqual(
+          [],
+        );
+      }
+    }
+  });
 });

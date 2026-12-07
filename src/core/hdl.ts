@@ -326,6 +326,12 @@ interface ParsedFF {
   resetVal?: string;
 }
 
+interface ParsedLatch {
+  target: string;
+  enExpr: string;
+  dExpr: string;
+}
+
 interface ParsedModule {
   name: string;
   params: Map<string, number>;
@@ -334,6 +340,7 @@ interface ParsedModule {
   signedNets: Set<string>;
   assigns: ParsedAssign[];
   ffs: ParsedFF[];
+  latches: ParsedLatch[];
   primitives: { kind: GateType; instName: string; outNet: string; inNets: string[] }[];
   instances: ParsedInst[];
 }
@@ -1169,14 +1176,46 @@ function parseProceduralAssignments(
       continue;
     }
 
-    // `case (sel) ... endcase`
-    const caseM = src.slice(idx).match(/^(?:unique\s+|priority\s+)?case[xz]?\s*\(([^)]+)\)/);
+    // `case (sel) ... endcase` / `casez` / `casex`
+    const caseM = src.slice(idx).match(/^(?:unique\s+|priority\s+)?(case[xz]?)\s*\(([^)]+)\)/);
     if (caseM) {
-      const selExpr = caseM[1].trim();
+      const caseKind = caseM[1];
+      const selExpr = caseM[2].trim();
       const endCaseIdx = src.indexOf('endcase', idx);
       if (endCaseIdx === -1) break;
       const caseInner = src.slice(idx + caseM[0].length, endCaseIdx).trim();
       idx = endCaseIdx + 7;
+
+      const buildCaseItemCond = (itemRaw: string): string => {
+        const v = itemRaw.trim();
+        if (caseKind === 'casez' || caseKind === 'casex') {
+          const binM = v.match(/^(\d+)'s?b([01xXzZ?_]+)$/i);
+          if (binM) {
+            const w = Number(binM[1]);
+            const rawBits = binM[2].replace(/_/g, '');
+            const wcRe = caseKind === 'casex' ? /[?zZxX]/ : /[?zZ]/;
+            if (wcRe.test(rawBits)) {
+              const padded = rawBits.padStart(w, '0').slice(-w);
+              let maskBits = '';
+              let valBits = '';
+              let hasCareBit = false;
+              for (const ch of padded) {
+                if (wcRe.test(ch)) {
+                  maskBits += '0';
+                  valBits += '0';
+                } else {
+                  hasCareBit = true;
+                  maskBits += '1';
+                  valBits += ch === '1' ? '1' : '0';
+                }
+              }
+              if (!hasCareBit) return "1'b1";
+              return `(((${selExpr}) & ${w}'b${maskBits}) == ${w}'b${valBits})`;
+            }
+          }
+        }
+        return `(${selExpr} == ${v})`;
+      };
 
       // Parse case items: `val: stmt;` or `default: stmt;`
       const branches: { cond: string | null; map: Map<string, string> }[] = [];
@@ -1196,9 +1235,7 @@ function parseProceduralAssignments(
         const isDefault = labelRaw === 'default';
         const cond = isDefault
           ? null
-          : splitTopLevel(labelRaw, ',')
-              .map((v) => `(${selExpr} == ${v.trim()})`)
-              .join(' || ');
+          : splitTopLevel(labelRaw, ',').map(buildCaseItemCond).join(' || ');
         branches.push({ cond, map: itemMap });
       }
 
@@ -1217,7 +1254,7 @@ function parseProceduralAssignments(
           const br = branches[bi];
           if (br.cond === null) continue;
           const val = br.map.get(t);
-          if (val !== undefined && val !== baseFallback) {
+          if (val !== undefined && val !== expr) {
             expr = `(${br.cond}) ? (${val}) : (${expr})`;
           }
         }
@@ -1255,6 +1292,7 @@ function extractAndSynthesizeAlwaysBlocks(
   arrayDecls: Map<string, ArrayDeclInfo>,
   assigns: ParsedAssign[],
   ffs: ParsedFF[],
+  latches: ParsedLatch[],
   warnings: string[],
 ): string {
   const re = /\b(always_comb|always_ff|always_latch|always)\b/g;
@@ -1306,6 +1344,26 @@ function extractAndSynthesizeAlwaysBlocks(
     );
 
     const isClocked = kind === 'always_ff' || /\b(?:posedge|negedge)\b/.test(sens);
+
+    if (kind === 'always_latch') {
+      // Transparent level-sensitive latch: seed self-hold so `if (en) q = d;` synthesizes into D_LATCH!
+      const allTargets = collectAssignedTargets(expandedInner);
+      const initHoldMap = new Map<string, string>();
+      for (const t of allTargets) {
+        initHoldMap.set(t, t);
+      }
+      const latchAssigns = parseProceduralAssignments(expandedInner, initHoldMap);
+      for (const [target, rawExpr] of latchAssigns.entries()) {
+        if (stripOuterParens(rawExpr) === target) continue;
+        const { enExpr, dExpr } = extractRegisterEnable(target, rawExpr);
+        if (enExpr) {
+          latches.push({ target, enExpr, dExpr });
+        } else {
+          assigns.push({ lhs: target, rhs: dExpr });
+        }
+      }
+      continue;
+    }
 
     if (!isClocked) {
       // Combinational always_comb / always @(*) -> synthesize assigns, if/else, case!
@@ -1466,6 +1524,7 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
     const arrayDecls = new Map<string, ArrayDeclInfo>();
     const assigns: ParsedAssign[] = [];
     const ffs: ParsedFF[] = [];
+    const latches: ParsedLatch[] = [];
 
     // Parse ANSI port declarations inside header: input logic [3:0] a, b, output logic y
     if (headerPortsRaw) {
@@ -1552,7 +1611,7 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
       }
     }
 
-    // 2. Extract & synthesize always_comb / always / always_ff blocks
+    // 2. Extract & synthesize always_comb / always / always_ff / always_latch blocks
     const body = extractAndSynthesizeAlwaysBlocks(
       synthBody,
       modName,
@@ -1560,6 +1619,7 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
       arrayDecls,
       assigns,
       ffs,
+      latches,
       warnings,
     );
 
@@ -1699,6 +1759,7 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
       signedNets,
       assigns,
       ffs,
+      latches,
       primitives,
       instances,
     });
@@ -1939,21 +2000,45 @@ function parseSliceExpr(
 
 /** Expand replication `{N{a, b}}` and split concatenation `{a, b, ...}` into MSB-first element expressions */
 function expandConcatItems(expr: string, params: Map<string, number>): string[] {
-  const inner = expr.slice(1, -1).trim();
+  const trimmed = expr.trim();
+  // Top-level standalone replication: `{N{body}}` (e.g. `{4{bit_in}}`)
+  const topRepM = trimmed.match(/^\{\s*([^{},]+?)\s*\{([\s\S]+)\}\s*\}$/);
+  if (topRepM) {
+    // Verify the inner `{...}` balances to the end so `{a, {2{b}}}` isn't misread as top-level replication
+    const innerOpenIdx = trimmed.indexOf('{', 1);
+    let d = 0;
+    let closesAtEnd = false;
+    for (let k = innerOpenIdx; k < trimmed.length - 1; k++) {
+      if (trimmed[k] === '{') d++;
+      else if (trimmed[k] === '}') {
+        d--;
+        if (d === 0) {
+          closesAtEnd = trimmed.slice(k + 1, -1).trim() === '';
+          break;
+        }
+      }
+    }
+    if (closesAtEnd) {
+      const count = evalParamExpr(topRepM[1], params);
+      if (count !== null && count >= 1 && count <= 64) {
+        const subItems = expandConcatItems(`{${topRepM[2]}}`, params);
+        const repOut: string[] = [];
+        for (let k = 0; k < count; k++) repOut.push(...subItems);
+        return repOut;
+      }
+    }
+  }
+
+  const inner = trimmed.slice(1, -1).trim();
   const rawItems = splitTopLevel(inner, ',')
     .map((s) => s.trim())
     .filter(Boolean);
   const out: string[] = [];
   for (const item of rawItems) {
-    // Replication: `{N{body}}`
-    const repM = item.match(/^\{\s*([^{}]+?)\s*\{([\s\S]+)\}\s*\}$/);
-    if (repM) {
-      const count = evalParamExpr(repM[1], params);
-      if (count !== null && count >= 1 && count <= 64) {
-        const subItems = expandConcatItems(`{${repM[2]}}`, params);
-        for (let k = 0; k < count; k++) out.push(...subItems);
-        continue;
-      }
+    // Nested replication inside concatenation: `{a, {N{body}}}`
+    if (item.startsWith('{') && item.endsWith('}')) {
+      out.push(...expandConcatItems(item, params));
+      continue;
     }
     out.push(item);
   }
@@ -2409,8 +2494,30 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
       const fnName = fnHeadM[1];
       const innerArg = expr.slice(fnHeadM[0].length, -1);
       if (fnName === '$signed' || fnName === '$unsigned') {
-        const innerNet = buildExprGate(innerArg, ctx, bitWidth, depth + 1);
-        if (fnName === '$signed') ctx.signedNets.add(innerNet);
+        const innerW = inferExprWidth(innerArg, ctx.netWidths, bitWidth, ctx.params);
+        const innerNet = buildExprGate(innerArg, ctx, innerW, depth + 1);
+        const curW = ctx.netWidths.get(innerNet) ?? innerW;
+        if (fnName === '$signed' && curW < bitWidth) {
+          const extId = uid('sext');
+          ctx.gates.push({
+            id: extId,
+            type: 'BIT_EXT',
+            x: 0,
+            y: 0,
+            rotation: 0,
+            label: 'SEXT',
+            props: { inBitWidth: curW, outBitWidth: bitWidth, extMode: 'sign' },
+          });
+          addNetSink(ctx.netPinMap, innerNet, { gateId: extId, pinId: 'in' });
+          const outNet = `__sext_${extId}`;
+          addNetDriver(ctx.netPinMap, outNet, { gateId: extId, pinId: 'out' });
+          ctx.netWidths.set(outNet, bitWidth);
+          ctx.signedNets.add(outNet);
+          return memo(outNet);
+        }
+        if (fnName === '$unsigned' && curW < bitWidth) {
+          return memo(zeroExtendNet(innerNet, curW, bitWidth, ctx));
+        }
         return memo(innerNet);
       }
       warnOnce(
@@ -2545,6 +2652,8 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
     ops: string[];
     kind:
       | GateType
+      | 'LAND'
+      | 'LOR'
       | 'EQ'
       | 'NEQ'
       | 'LT'
@@ -2558,8 +2667,8 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
       | 'ASHR'
       | 'UNSUP_ARITH';
   }[] = [
-    { ops: ['||'], kind: 'OR' },
-    { ops: ['&&'], kind: 'AND' },
+    { ops: ['||'], kind: 'LOR' },
+    { ops: ['&&'], kind: 'LAND' },
     { ops: ['~|'], kind: 'NOR' },
     { ops: ['|'], kind: 'OR' },
     { ops: ['~^', '^~'], kind: 'XNOR' },
@@ -2598,6 +2707,42 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         );
       }
 
+      const isExprSigned = (rawS: string, resolvedNet: string): boolean => {
+        const tr = stripOuterParens(rawS);
+        if (/^\$unsigned\s*\(/.test(tr)) return false;
+        if (/^\$signed\s*\(/.test(tr)) return true;
+        return ctx.signedNets.has(resolvedNet);
+      };
+
+      if (lvl.kind === 'LAND' || lvl.kind === 'LOR') {
+        const leftW = inferExprWidth(lhsStr, ctx.netWidths, 1, ctx.params);
+        const rightW = inferExprWidth(rhsStr, ctx.netWidths, 1, ctx.params);
+        const leftBool =
+          leftW > 1
+            ? buildExprGate(`|(${lhsStr})`, ctx, 1, depth + 1)
+            : buildExprGate(lhsStr, ctx, 1, depth + 1);
+        const rightBool =
+          rightW > 1
+            ? buildExprGate(`|(${rhsStr})`, ctx, 1, depth + 1)
+            : buildExprGate(rhsStr, ctx, 1, depth + 1);
+        const gid = uid('g');
+        ctx.gates.push({
+          id: gid,
+          type: lvl.kind === 'LAND' ? 'AND' : 'OR',
+          x: 0,
+          y: 0,
+          rotation: 0,
+          label: '',
+          props: { bitWidth: 1, inputCount: 2 },
+        });
+        addNetSink(ctx.netPinMap, leftBool, { gateId: gid, pinId: 'in0' });
+        addNetSink(ctx.netPinMap, rightBool, { gateId: gid, pinId: 'in1' });
+        const outNet = `__op_${gid}`;
+        addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 'out' });
+        ctx.netWidths.set(outNet, 1);
+        return memo(outNet);
+      }
+
       if (lvl.kind === 'MUL') {
         const leftW = inferExprWidth(lhsStr, ctx.netWidths, bitWidth, ctx.params);
         const rightW = inferExprWidth(rhsStr, ctx.netWidths, bitWidth, ctx.params);
@@ -2606,10 +2751,8 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         const rightRaw = buildExprGate(rhsStr, ctx, rightW, depth + 1);
         const isSignedLit = (s: string) =>
           /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
-        const leftSigned =
-          /^\$signed\s*\(/.test(stripOuterParens(lhsStr)) || ctx.signedNets.has(leftRaw);
-        const rightSigned =
-          /^\$signed\s*\(/.test(stripOuterParens(rhsStr)) || ctx.signedNets.has(rightRaw);
+        const leftSigned = isExprSigned(lhsStr, leftRaw);
+        const rightSigned = isExprSigned(rhsStr, rightRaw);
         const isSigned =
           (leftSigned && rightSigned) ||
           (leftSigned && isSignedLit(rhsStr)) ||
@@ -2646,9 +2789,7 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
           const lhsW = inferExprWidth(lhsStr, ctx.netWidths, bitWidth, ctx.params);
           const lhsRaw = buildExprGate(lhsStr, ctx, lhsW, depth + 1);
           const curW = ctx.netWidths.get(lhsRaw) ?? lhsW;
-          const isArith =
-            lvl.kind === 'ASHR' &&
-            (/^\$signed\s*\(/.test(stripOuterParens(lhsStr)) || ctx.signedNets.has(lhsRaw));
+          const isArith = lvl.kind === 'ASHR' && isExprSigned(lhsStr, lhsRaw);
           const lhsNet =
             curW < bitWidth
               ? isArith
@@ -2726,7 +2867,7 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
           return memo(outNet);
         }
         // SHR / ASHR
-        const isArith = lvl.kind === 'ASHR' && ctx.signedNets.has(lhsNet);
+        const isArith = lvl.kind === 'ASHR' && isExprSigned(lhsStr, lhsNet);
         if (shiftAmt >= curW) {
           if (isArith) {
             const signBit = synthesizeSlice(lhsNet, curW - 1, curW - 1, ctx);
@@ -2781,18 +2922,20 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         const rightRaw = buildExprGate(rhsStr, ctx, cmpW);
         const isSignedLit = (s: string) =>
           /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
-        const leftSigned =
-          /^\$signed\s*\(/.test(stripOuterParens(lhsStr)) || ctx.signedNets.has(leftRaw);
-        const rightSigned =
-          /^\$signed\s*\(/.test(stripOuterParens(rhsStr)) || ctx.signedNets.has(rightRaw);
+        const leftSigned = isExprSigned(lhsStr, leftRaw);
+        const rightSigned = isExprSigned(rhsStr, rightRaw);
         const isSigned =
           lvl.kind !== 'EQ' &&
           lvl.kind !== 'NEQ' &&
           ((leftSigned && rightSigned) ||
             (leftSigned && isSignedLit(rhsStr)) ||
             (rightSigned && isSignedLit(lhsStr)));
-        const leftNet = extendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? cmpW, cmpW, ctx);
-        const rightNet = extendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? cmpW, cmpW, ctx);
+        const leftNet = isSigned
+          ? extendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? cmpW, cmpW, ctx)
+          : zeroExtendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? cmpW, cmpW, ctx);
+        const rightNet = isSigned
+          ? extendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? cmpW, cmpW, ctx)
+          : zeroExtendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? cmpW, cmpW, ctx);
         const cmpId = uid('g');
         ctx.gates.push({
           id: cmpId,
@@ -2870,10 +3013,18 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         const leftW = inferExprWidth(lhsStr, ctx.netWidths, bitWidth, ctx.params);
         const rightW = inferExprWidth(rhsStr, ctx.netWidths, bitWidth, ctx.params);
         const opW = Math.max(leftW, rightW);
+        const isSignedLit = (s: string) =>
+          /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
+        const rawLeftProbe = stripOuterParens(lhsStr);
+        const rawRightProbe = stripOuterParens(rhsStr);
+        const likelySigned =
+          (isExprSigned(rawLeftProbe, rawLeftProbe) &&
+            (isExprSigned(rawRightProbe, rawRightProbe) || isSignedLit(rawRightProbe))) ||
+          (isExprSigned(rawRightProbe, rawRightProbe) && isSignedLit(rawLeftProbe));
 
-        // Carry-capturing addition idiom: e.g. `logic [4:0] sum = a[3:0] + b[3:0];`
+        // Carry-capturing addition idiom (unsigned): e.g. `logic [4:0] sum = a[3:0] + b[3:0];`
         // Synthesize an `opW`-bit carryless ADDER (or 1-bit HALF_ADDER) and merge `{cout, s}` into `bitWidth` bits!
-        if (bitWidth === opW + 1 && opW >= 1) {
+        if (bitWidth === opW + 1 && opW >= 1 && !likelySigned) {
           const leftRaw = buildExprGate(lhsStr, ctx, opW);
           const rightRaw = buildExprGate(rhsStr, ctx, opW);
           const leftNet = zeroExtendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? opW, opW, ctx);
@@ -2919,20 +3070,20 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
           return outNet;
         }
 
-        const leftRaw = buildExprGate(lhsStr, ctx, bitWidth);
-        const rightRaw = buildExprGate(rhsStr, ctx, bitWidth);
-        const leftNet = zeroExtendNet(
-          leftRaw,
-          ctx.netWidths.get(leftRaw) ?? bitWidth,
-          bitWidth,
-          ctx,
-        );
-        const rightNet = zeroExtendNet(
-          rightRaw,
-          ctx.netWidths.get(rightRaw) ?? bitWidth,
-          bitWidth,
-          ctx,
-        );
+        const leftRaw = buildExprGate(lhsStr, ctx, leftW < bitWidth ? leftW : bitWidth);
+        const rightRaw = buildExprGate(rhsStr, ctx, rightW < bitWidth ? rightW : bitWidth);
+        const leftSigned = isExprSigned(lhsStr, leftRaw);
+        const rightSigned = isExprSigned(rhsStr, rightRaw);
+        const isSignedAdd =
+          (leftSigned && rightSigned) ||
+          (leftSigned && isSignedLit(rhsStr)) ||
+          (rightSigned && isSignedLit(lhsStr));
+        const leftNet = isSignedAdd
+          ? extendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? leftW, bitWidth, ctx)
+          : zeroExtendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? leftW, bitWidth, ctx);
+        const rightNet = isSignedAdd
+          ? extendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? rightW, bitWidth, ctx)
+          : zeroExtendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? rightW, bitWidth, ctx);
         const gid = uid('g');
         const gateType: GateType = bitWidth === 1 ? 'HALF_ADDER' : 'ADDER';
         ctx.gates.push({
@@ -2949,6 +3100,7 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         const outNet = `__op_${gid}`;
         addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 's' });
         ctx.netWidths.set(outNet, bitWidth);
+        if (isSignedAdd) ctx.signedNets.add(outNet);
         return outNet;
       }
 
@@ -4616,6 +4768,30 @@ export function importVerilogFilesToCircuits(
         const rstPin = isMulti ? 'clr' : 'rst';
         addNetSink(netPinMap, ff.rstNet, { gateId: ffId, pinId: rstPin });
       }
+    }
+
+    // 3b. Place synthesized transparent D_LATCH gates from always_latch blocks
+    for (const lt of pm.latches) {
+      const w = netWidths.get(lt.target) ?? 1;
+      const ltId = uid('latch');
+      gates.push({
+        id: ltId,
+        type: 'D_LATCH',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        label: lt.target,
+        props: { bitWidth: w },
+      });
+      addNetDriver(netPinMap, lt.target, { gateId: ltId, pinId: 'q' });
+      const dNetRaw = buildExprGate(lt.dExpr, ctx, w);
+      const dNet =
+        (netWidths.get(dNetRaw) ?? w) < w
+          ? extendNet(dNetRaw, netWidths.get(dNetRaw) ?? w, w, ctx)
+          : dNetRaw;
+      addNetSink(netPinMap, dNet, { gateId: ltId, pinId: 'd' });
+      const enNet = buildExprGate(lt.enExpr, ctx, 1);
+      addNetSink(netPinMap, enNet, { gateId: ltId, pinId: 'en' });
     }
 
     // 4. Place submodule instances (defined & external stubs)

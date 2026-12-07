@@ -688,7 +688,7 @@ function checkModuleBodies(
 
         // Known valid top-level statements: declarations, primitives, module instantiations
         const isDecl =
-          /^(?:input|output|inout|wire|logic|reg|bit|int|integer|genvar|parameter|localparam)\b/.test(
+          /^(?:input|output|inout|wire|logic|reg|bit|byte|shortint|int|longint|integer|time|real|realtime|string|event|genvar|parameter|localparam|typedef|import|export)\b/.test(
             trimmed,
           );
         const isPrimitive =

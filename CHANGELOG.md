@@ -6,6 +6,13 @@
 
 ---
 
+## 2026-12-10 — v0.27-r0.1 OGP プレビュー画像 (`og-image.png`) を SchaltFlow Logic デザインへ刷新
+
+### 実施内容
+
+- **OGP プレビュー画像の刷新** (`public/og-image.png`, `index.html`, `public/sw.js`):
+  - `SchaltFlow Analog` とデザイン言語を統一した `SchaltFlow Logic` ロゴ・4 値信号バッジ・半加算器＋7-SEG＋トライステート Hi-Z LED＋波形ウォッチの 1200×630 24-bit RGB sRGB PNG へ差し替え、`og:image` / `twitter:image` のキャッシュバスト (`?v=20`) を更新しました。
+
 ## 2026-12-10 — v0.27-r0.0 SchaltFlow Logic リブランド・`/logic/` サブパス配信対応・`.sflogic.json` 拡張子・GitHub Issue フィードバック導線追加
 
 ### 実施内容

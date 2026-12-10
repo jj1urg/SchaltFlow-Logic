@@ -3,7 +3,7 @@ import { Cpu, FileCode2, FolderOpen, Layers, PanelLeft, PanelRight, Plus } from 
 import { hitTestGate, screenToWorld, Viewport } from './canvas/hitTest';
 import { renderGateSymbolPreview } from './canvas/renderer';
 import { CircuitCanvas } from './components/CircuitCanvas';
-import { CloudConflictModal, CloudImportPromptModal } from './components/CloudSyncUi';
+import { CloudConflictModal } from './components/CloudSyncUi';
 import { ComponentPalette, DragGatePayload } from './components/ComponentPalette';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
 import { HdlDockPanel, HdlDockPosition } from './components/HdlDockPanel';
@@ -147,10 +147,8 @@ export const App: React.FC = () => {
 
   const cloudSync = useCloudSync<ProjectDocument>({
     appType: 'logic',
-    storageNamespace: 'schaltflow-logic',
     project,
     projectName: project.name,
-    hasInitialLocalWork: store.hasInitialLocalWork,
     onApplyRemoteProject: (remoteDoc) => {
       try {
         store.replaceProjectDocument(remoteDoc);
@@ -1336,16 +1334,6 @@ export const App: React.FC = () => {
           busy={cloudSync.busyAction}
           onResolve={(choice, newName) => void cloudSync.resolveConflict(choice, newName)}
           onClose={() => setShowConflictModal(false)}
-        />
-      )}
-
-      {cloudSync.showImportPrompt && cloudSync.user && (
-        <CloudImportPromptModal
-          projectName={project.name}
-          userName={cloudSync.user.name}
-          busy={cloudSync.busyAction}
-          onConfirmImport={() => void cloudSync.confirmImportToCloud()}
-          onDismiss={cloudSync.dismissImportPrompt}
         />
       )}
 

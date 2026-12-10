@@ -1,6 +1,6 @@
 {
   "name": "schaltflow-logic",
-  "version": "0.28.0-r0.0",
+  "version": "0.28.0-r1.0",
   "private": true,
   "type": "module",
   "scripts": {

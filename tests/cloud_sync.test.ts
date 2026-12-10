@@ -6,7 +6,7 @@ import {
   createSyncController,
   formatSyncStatusLabel,
   parseProjectIdFromSearch,
-  shouldPromptLocalImport,
+  shouldShowUnlinkedCloudBadge,
 } from '../src/core/cloudSync';
 
 function makeJsonResponse(body: unknown, status = 200): Response {
@@ -48,61 +48,34 @@ describe('Cloud Sync URL & Prompt Helpers', () => {
     expect(buildProjectSearchUrl('/logic/', '?project=old&foo=1', '', null)).toBe('/logic/?foo=1');
   });
 
-  it('decides accurately when to prompt first-login local import', () => {
+  it('decides accurately when to show the unlinked-local cloud save badge', () => {
     expect(
-      shouldPromptLocalImport({
+      shouldShowUnlinkedCloudBadge({
         userLoggedIn: true,
-        urlProjectId: null,
         linkedProjectId: null,
-        alreadyPromptedForUser: false,
-        hasMeaningfulLocalChanges: true,
+        status: 'local',
       }),
     ).toBe(true);
 
-    // Do not prompt if signed out, opening a cloud URL, already linked, already prompted, or untouched sample
     expect(
-      shouldPromptLocalImport({
+      shouldShowUnlinkedCloudBadge({
         userLoggedIn: false,
-        urlProjectId: null,
         linkedProjectId: null,
-        alreadyPromptedForUser: false,
-        hasMeaningfulLocalChanges: true,
+        status: 'local',
       }),
     ).toBe(false);
     expect(
-      shouldPromptLocalImport({
+      shouldShowUnlinkedCloudBadge({
         userLoggedIn: true,
-        urlProjectId: 'proj-1',
-        linkedProjectId: null,
-        alreadyPromptedForUser: false,
-        hasMeaningfulLocalChanges: true,
-      }),
-    ).toBe(false);
-    expect(
-      shouldPromptLocalImport({
-        userLoggedIn: true,
-        urlProjectId: null,
         linkedProjectId: 'proj-1',
-        alreadyPromptedForUser: false,
-        hasMeaningfulLocalChanges: true,
+        status: 'synced',
       }),
     ).toBe(false);
     expect(
-      shouldPromptLocalImport({
+      shouldShowUnlinkedCloudBadge({
         userLoggedIn: true,
-        urlProjectId: null,
         linkedProjectId: null,
-        alreadyPromptedForUser: true,
-        hasMeaningfulLocalChanges: true,
-      }),
-    ).toBe(false);
-    expect(
-      shouldPromptLocalImport({
-        userLoggedIn: true,
-        urlProjectId: null,
-        linkedProjectId: null,
-        alreadyPromptedForUser: false,
-        hasMeaningfulLocalChanges: false,
+        status: 'loading',
       }),
     ).toBe(false);
   });

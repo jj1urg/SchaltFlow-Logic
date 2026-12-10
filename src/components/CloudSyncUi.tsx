@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -23,6 +24,7 @@ import {
   CloudUser,
   ConflictResolutionChoice,
   formatSyncStatusLabel,
+  shouldShowUnlinkedCloudBadge,
 } from '../core/cloudSync';
 
 export interface CloudSyncToolbarProps {
@@ -82,27 +84,78 @@ export const CloudSyncToolbarControls: React.FC<CloudSyncToolbarProps> = ({
   onSignOut,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const [popoverPos, setPopoverPos] = useState<{
+    top: number;
+    right: number;
+    useSheet: boolean;
+  }>({ top: 52, right: 12, useSheet: false });
+
+  const controlsRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  const computePopoverPos = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const isTouchOrNarrow =
+      window.innerWidth <= 640 || window.matchMedia('(pointer: coarse)').matches;
+    if (isTouchOrNarrow) {
+      setPopoverPos({ top: 52, right: 10, useSheet: true });
+      return;
+    }
+    const anchor = controlsRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    setPopoverPos({
+      top: Math.round(rect.bottom + 6),
+      right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+      useSheet: false,
+    });
+  }, []);
+
+  const toggleMenu = useCallback(() => {
+    setMenuOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        computePopoverPos();
+        onRefreshCloudProjects();
+      }
+      return next;
+    });
+  }, [computePopoverPos, onRefreshCloudProjects]);
 
   useEffect(() => {
     if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
+    computePopoverPos();
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (controlsRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
       }
+      setMenuOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMenuOpen(false);
     };
-    window.addEventListener('mousedown', onPointerDown);
+    const onViewportChange = () => computePopoverPos();
+
+    window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
     return () => {
-      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [menuOpen]);
+  }, [menuOpen, computePopoverPos]);
 
   const statusInfo = formatSyncStatusLabel(syncState.status);
+  const showUnlinkedBadge = shouldShowUnlinkedCloudBadge({
+    userLoggedIn: Boolean(user),
+    linkedProjectId: syncState.projectId,
+    status: syncState.status,
+  });
 
   const renderStatusIcon = () => {
     switch (syncState.status) {
@@ -130,18 +183,11 @@ export const CloudSyncToolbarControls: React.FC<CloudSyncToolbarProps> = ({
       window.location.href = '/';
       return;
     }
-    if (
-      syncState.status === 'dirty' ||
-      syncState.status === 'error' ||
-      syncState.status === 'local'
-    ) {
+    if (syncState.projectId && (syncState.status === 'dirty' || syncState.status === 'error')) {
       onSaveToCloudNow();
     } else {
-      setMenuOpen((prev) => {
-        const next = !prev;
-        if (next) onRefreshCloudProjects();
-        return next;
-      });
+      // Unlinked local or synced: open menu so user can intentionally choose Save to Cloud or Open Cloud Project
+      toggleMenu();
     }
   };
 
@@ -151,66 +197,46 @@ export const CloudSyncToolbarControls: React.FC<CloudSyncToolbarProps> = ({
       : syncState.lastError
         ? `${statusInfo.label}: ${syncState.lastError}`
         : syncState.projectId
-          ? `${statusInfo.label} (rev ${syncState.revision ?? 1}) — クリックして保存 / 確認`
+          ? `${statusInfo.label} (rev ${syncState.revision ?? 1}) — クリックして同期 / メニュー`
           : user
-            ? `${statusInfo.label} — クリックしてクラウドへ保存`
+            ? 'ローカル保存中（クラウド未連携）— クリックしてクラウドへ保存 / 読込'
             : `${statusInfo.label}（サインインでクラウド同期を有効化）`;
 
-  return (
-    <div className="cloud-sync-controls" ref={menuRef}>
-      <button
-        type="button"
-        className={`icon-btn cloud-status-pill tone-${statusInfo.tone}`}
-        onClick={handleStatusClick}
-        disabled={busyAction}
-        data-tooltip={menuOpen ? undefined : statusTooltip}
-        data-tooltip-align="right"
-        aria-label={statusTooltip}
-      >
-        {renderStatusIcon()}
-      </button>
-
-      {!authChecked ? null : !user ? (
-        <a
-          href="/"
-          className="icon-btn cloud-login-link"
-          data-tooltip="サインイン（クラウド同期を有効化）"
-          data-tooltip-align="right"
-          aria-label="サインイン"
-        >
-          <LogIn size={15} />
-        </a>
-      ) : (
-        <div className="cloud-account-wrap">
-          <button
-            type="button"
-            className="icon-btn cloud-account-btn"
-            onClick={() => {
-              setMenuOpen((prev) => {
-                const next = !prev;
-                if (next) onRefreshCloudProjects();
-                return next;
-              });
-            }}
-            data-tooltip={menuOpen ? undefined : `アカウント: ${user.name}`}
-            data-tooltip-align="right"
-            aria-label={`アカウントメニュー (${user.name})`}
-          >
-            {user.image ? (
-              <img src={user.image} alt="" className="cloud-avatar" />
-            ) : (
-              <span className="cloud-avatar-fallback">
-                {(user.name || user.email || '?').slice(0, 1).toUpperCase()}
-              </span>
+  const popoverNode =
+    menuOpen && user && typeof document !== 'undefined'
+      ? createPortal(
+          <>
+            {popoverPos.useSheet && (
+              <div
+                className="cloud-popover-backdrop"
+                onClick={() => setMenuOpen(false)}
+                aria-hidden="true"
+              />
             )}
-          </button>
-
-          {menuOpen && (
-            <div className="cloud-popover" role="menu">
+            <div
+              ref={popoverRef}
+              className={`cloud-popover ${popoverPos.useSheet ? 'portal-sheet' : 'portal-anchored'}`}
+              style={
+                popoverPos.useSheet ? undefined : { top: popoverPos.top, right: popoverPos.right }
+              }
+              role="menu"
+            >
               <div className="cloud-popover-header">
-                <div className="cloud-popover-user">
-                  <strong>{user.name}</strong>
-                  <span>{user.email}</span>
+                <div className="cloud-popover-header-top">
+                  <div className="cloud-popover-user">
+                    <strong>{user.name}</strong>
+                    <span>{user.email}</span>
+                  </div>
+                  {popoverPos.useSheet && (
+                    <button
+                      type="button"
+                      className="cloud-mini-refresh"
+                      onClick={() => setMenuOpen(false)}
+                      aria-label="閉じる"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
                 </div>
                 {quota && (
                   <div className="cloud-popover-quota">
@@ -222,15 +248,19 @@ export const CloudSyncToolbarControls: React.FC<CloudSyncToolbarProps> = ({
               <div className="cloud-popover-actions">
                 <button
                   type="button"
-                  className="cloud-menu-item"
+                  className={`cloud-menu-item ${!syncState.projectId ? 'primary' : ''}`}
                   disabled={busyAction}
                   onClick={() => {
                     setMenuOpen(false);
                     onSaveToCloudNow();
                   }}
                 >
-                  <CloudUpload size={14} />
-                  <span>{syncState.projectId ? '今すぐクラウドへ同期' : 'クラウドへ新規保存'}</span>
+                  <CloudUpload size={15} />
+                  <span>
+                    {syncState.projectId
+                      ? '今すぐクラウドへ同期'
+                      : 'このプロジェクトをクラウドへ保存'}
+                  </span>
                 </button>
                 {syncState.projectId && (
                   <button
@@ -242,12 +272,12 @@ export const CloudSyncToolbarControls: React.FC<CloudSyncToolbarProps> = ({
                       onSaveAsNewCloudProject();
                     }}
                   >
-                    <CopyPlus size={14} />
+                    <CopyPlus size={15} />
                     <span>別名でクラウドに新規保存</span>
                   </button>
                 )}
                 <a href="/" className="cloud-menu-item">
-                  <ExternalLink size={14} />
+                  <ExternalLink size={15} />
                   <span>ダッシュボードで全件管理</span>
                 </a>
               </div>
@@ -262,9 +292,9 @@ export const CloudSyncToolbarControls: React.FC<CloudSyncToolbarProps> = ({
                     className="cloud-mini-refresh"
                     onClick={onRefreshCloudProjects}
                     disabled={loadingCloudList}
-                    title="一覧を再読み込み"
+                    aria-label="一覧を再読み込み"
                   >
-                    <RefreshCw size={12} className={loadingCloudList ? 'cloud-spin' : ''} />
+                    <RefreshCw size={13} className={loadingCloudList ? 'cloud-spin' : ''} />
                   </button>
                 </div>
                 {loadingCloudList && cloudProjects.length === 0 ? (
@@ -307,14 +337,64 @@ export const CloudSyncToolbarControls: React.FC<CloudSyncToolbarProps> = ({
                     onSignOut();
                   }}
                 >
-                  <LogOut size={14} />
+                  <LogOut size={15} />
                   <span>ログアウト</span>
                 </button>
               </div>
             </div>
-          )}
+          </>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <div className="cloud-sync-controls" ref={controlsRef}>
+      <button
+        type="button"
+        className={`icon-btn cloud-status-pill tone-${statusInfo.tone}`}
+        onClick={handleStatusClick}
+        disabled={busyAction}
+        data-tooltip={menuOpen ? undefined : statusTooltip}
+        data-tooltip-align="right"
+        aria-label={statusTooltip}
+      >
+        {renderStatusIcon()}
+        {showUnlinkedBadge && <span className="cloud-unlinked-dot" aria-hidden="true" />}
+      </button>
+
+      {!authChecked ? null : !user ? (
+        <a
+          href="/"
+          className="icon-btn cloud-login-link"
+          data-tooltip="サインイン（クラウド同期を有効化）"
+          data-tooltip-align="right"
+          aria-label="サインイン"
+        >
+          <LogIn size={15} />
+        </a>
+      ) : (
+        <div className="cloud-account-wrap">
+          <button
+            type="button"
+            className="icon-btn cloud-account-btn"
+            onClick={toggleMenu}
+            data-tooltip={menuOpen ? undefined : `アカウント: ${user.name}`}
+            data-tooltip-align="right"
+            aria-label={`アカウントメニュー (${user.name})`}
+            aria-expanded={menuOpen}
+          >
+            {user.image ? (
+              <img src={user.image} alt="" className="cloud-avatar" />
+            ) : (
+              <span className="cloud-avatar-fallback">
+                {(user.name || user.email || '?').slice(0, 1).toUpperCase()}
+              </span>
+            )}
+          </button>
         </div>
       )}
+
+      {popoverNode}
     </div>
   );
 };
@@ -415,46 +495,3 @@ export const CloudConflictModal: React.FC<{
     </div>
   );
 };
-
-export const CloudImportPromptModal: React.FC<{
-  projectName: string;
-  userName: string;
-  busy: boolean;
-  onConfirmImport: () => void;
-  onDismiss: () => void;
-}> = ({ projectName, userName, busy, onConfirmImport, onDismiss }) => (
-  <div className="modal-backdrop" onClick={onDismiss}>
-    <div className="modal-card cloud-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="modal-header">
-        <div className="modal-title">
-          <CloudUpload size={17} style={{ color: '#38bdf8' }} />
-          <span>ローカル作業中のプロジェクトをクラウドへ保存しますか？</span>
-        </div>
-        <button type="button" className="icon-btn" onClick={onDismiss} aria-label="閉じる">
-          <X size={16} />
-        </button>
-      </div>
-      <div className="modal-body">
-        <p className="cloud-modal-lead">
-          <strong>{userName}</strong> としてサインインしています。現在ブラウザのローカル保存にある
-          「<strong>{projectName || 'Untitled Project'}</strong>」をクラウドへ保存すると、他の
-          PC・iPad からも同じ回路を開いて自動同期できるようになります。
-        </p>
-      </div>
-      <div className="modal-footer">
-        <button type="button" className="pill-btn" onClick={onDismiss} disabled={busy}>
-          ローカルのまま続ける
-        </button>
-        <button
-          type="button"
-          className="pill-btn active-blue"
-          onClick={onConfirmImport}
-          disabled={busy}
-        >
-          <CloudUpload size={14} />
-          <span>クラウドへ保存する</span>
-        </button>
-      </div>
-    </div>
-  </div>
-);

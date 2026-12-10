@@ -5,7 +5,7 @@
 
 const BASE_PATH = '/logic/';
 const CACHE_PREFIX = 'schaltflow-logic-static-';
-const CACHE_NAME = `${CACHE_PREFIX}v0.28-r0.0`;
+const CACHE_NAME = `${CACHE_PREFIX}v0.28-r1.0`;
 const PRECACHE_URLS = [
   `${BASE_PATH}`,
   `${BASE_PATH}index.html`,

@@ -135,20 +135,12 @@ export function buildProjectSearchUrl(
   return `${pathname}${nextSearch ? `?${nextSearch}` : ''}${normalizedHash}`;
 }
 
-export function shouldPromptLocalImport(params: {
+export function shouldShowUnlinkedCloudBadge(params: {
   userLoggedIn: boolean;
-  urlProjectId: string | null;
   linkedProjectId: string | null;
-  alreadyPromptedForUser: boolean;
-  hasMeaningfulLocalChanges: boolean;
+  status: CloudSyncStatus;
 }): boolean {
-  return (
-    params.userLoggedIn &&
-    params.urlProjectId === null &&
-    params.linkedProjectId === null &&
-    !params.alreadyPromptedForUser &&
-    params.hasMeaningfulLocalChanges
-  );
+  return params.userLoggedIn && params.linkedProjectId === null && params.status === 'local';
 }
 
 export function formatSyncStatusLabel(status: CloudSyncStatus): {

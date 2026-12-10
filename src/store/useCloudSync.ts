@@ -10,17 +10,13 @@ import {
   createCloudApiClient,
   createSyncController,
   parseProjectIdFromSearch,
-  shouldPromptLocalImport,
   SyncController,
 } from '../core/cloudSync';
 
 export interface UseCloudSyncOptions<T> {
   appType: CloudAppType;
-  storageNamespace: 'schaltflow-logic' | 'schaltflow-analog';
   project: T;
   projectName: string;
-  /** Whether localStorage already contained a user-saved project before mount (not an untouched default sample) */
-  hasInitialLocalWork: boolean;
   onApplyRemoteProject: (data: T, meta: CloudProjectMeta) => void;
   onNotify: (msg: string) => void;
 }
@@ -32,15 +28,12 @@ export interface UseCloudSyncReturn {
   syncState: CloudSyncState;
   cloudProjects: CloudProjectMeta[];
   loadingCloudList: boolean;
-  showImportPrompt: boolean;
   busyAction: boolean;
   refreshCloudProjects: () => Promise<void>;
   saveToCloudNow: () => Promise<void>;
   saveAsNewCloudProject: (nameOverride?: string) => Promise<void>;
   openCloudProject: (projectId: string) => Promise<void>;
   resolveConflict: (choice: ConflictResolutionChoice, newName?: string) => Promise<void>;
-  confirmImportToCloud: () => Promise<void>;
-  dismissImportPrompt: () => void;
   detachToLocal: () => void;
   signOut: () => Promise<void>;
 }
@@ -73,10 +66,8 @@ function replaceBrowserProjectUrl(projectId: string | null) {
 
 export function useCloudSync<T>({
   appType,
-  storageNamespace,
   project,
   projectName,
-  hasInitialLocalWork,
   onApplyRemoteProject,
   onNotify,
 }: UseCloudSyncOptions<T>): UseCloudSyncReturn {
@@ -86,7 +77,6 @@ export function useCloudSync<T>({
   const [syncState, setSyncState] = useState<CloudSyncState>(INITIAL_SYNC_STATE);
   const [cloudProjects, setCloudProjects] = useState<CloudProjectMeta[]>([]);
   const [loadingCloudList, setLoadingCloudList] = useState(false);
-  const [showImportPrompt, setShowImportPrompt] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
 
   const projectRef = useRef(project);
@@ -128,22 +118,6 @@ export function useCloudSync<T>({
     });
   }
 
-  const getPromptFlagKey = useCallback(
-    (userId: string) => `${storageNamespace}:cloudImportPrompted:${userId}`,
-    [storageNamespace],
-  );
-
-  const markImportPromptSeen = useCallback(
-    (userId: string) => {
-      try {
-        localStorage.setItem(getPromptFlagKey(userId), '1');
-      } catch {
-        // ignore storage errors
-      }
-    },
-    [getPromptFlagKey],
-  );
-
   const refreshCloudProjects = useCallback(async () => {
     setLoadingCloudList(true);
     const res = await apiRef.current.listProjects(appType);
@@ -175,7 +149,7 @@ export function useCloudSync<T>({
     return true;
   }, []);
 
-  // Initial session check & ?project=<id> auto-load
+  // Initial session check & ?project=<id> auto-load (non-intrusive when unlinked)
   useEffect(() => {
     mountedRef.current = true;
     const controller = controllerRef.current!;
@@ -211,24 +185,6 @@ export function useCloudSync<T>({
 
       if (urlProjectId) {
         await loadCloudProjectById(urlProjectId);
-      } else {
-        let alreadyPrompted = false;
-        try {
-          alreadyPrompted = localStorage.getItem(getPromptFlagKey(currentUser.id)) === '1';
-        } catch {
-          alreadyPrompted = false;
-        }
-        if (
-          shouldPromptLocalImport({
-            userLoggedIn: true,
-            urlProjectId: null,
-            linkedProjectId: controller.getState().projectId,
-            alreadyPromptedForUser: alreadyPrompted,
-            hasMeaningfulLocalChanges: hasInitialLocalWork,
-          })
-        ) {
-          setShowImportPrompt(true);
-        }
       }
     })();
 
@@ -255,7 +211,7 @@ export function useCloudSync<T>({
       document.removeEventListener('visibilitychange', onVisibility);
       controller.dispose();
     };
-  }, [getPromptFlagKey, hasInitialLocalWork, loadCloudProjectById]);
+  }, [loadCloudProjectById]);
 
   // Watch local project edits for debounced cloud auto-save
   const isFirstRenderRef = useRef(true);
@@ -290,7 +246,6 @@ export function useCloudSync<T>({
         const res = await controller.saveAsNewCloudProject();
         if (res.ok) {
           replaceBrowserProjectUrl(res.data.project.id);
-          markImportPromptSeen(user.id);
           notifyRef.current(`「${res.data.project.name}」をクラウドへ保存しました`);
         } else {
           notifyRef.current(res.message);
@@ -299,7 +254,7 @@ export function useCloudSync<T>({
     } finally {
       if (mountedRef.current) setBusyAction(false);
     }
-  }, [markImportPromptSeen, user]);
+  }, [user]);
 
   const saveAsNewCloudProject = useCallback(
     async (nameOverride?: string) => {
@@ -312,7 +267,6 @@ export function useCloudSync<T>({
         const res = await controllerRef.current!.saveAsNewCloudProject(nameOverride);
         if (res.ok) {
           replaceBrowserProjectUrl(res.data.project.id);
-          markImportPromptSeen(user.id);
           notifyRef.current(`別名「${res.data.project.name}」でクラウドへ新規保存しました`);
         } else {
           notifyRef.current(res.message);
@@ -321,7 +275,7 @@ export function useCloudSync<T>({
         if (mountedRef.current) setBusyAction(false);
       }
     },
-    [markImportPromptSeen, user],
+    [user],
   );
 
   const openCloudProject = useCallback(
@@ -360,17 +314,6 @@ export function useCloudSync<T>({
     [],
   );
 
-  const confirmImportToCloud = useCallback(async () => {
-    setShowImportPrompt(false);
-    if (user) markImportPromptSeen(user.id);
-    await saveToCloudNow();
-  }, [markImportPromptSeen, saveToCloudNow, user]);
-
-  const dismissImportPrompt = useCallback(() => {
-    setShowImportPrompt(false);
-    if (user) markImportPromptSeen(user.id);
-  }, [markImportPromptSeen, user]);
-
   const detachToLocal = useCallback(() => {
     controllerRef.current?.detachToLocal();
     replaceBrowserProjectUrl(null);
@@ -384,7 +327,6 @@ export function useCloudSync<T>({
       setUser(null);
       setQuota(null);
       setCloudProjects([]);
-      setShowImportPrompt(false);
       controllerRef.current?.detachToLocal();
       replaceBrowserProjectUrl(null);
       notifyRef.current('ログアウトしました（ローカル編集はそのまま継続できます）');
@@ -400,15 +342,12 @@ export function useCloudSync<T>({
     syncState,
     cloudProjects,
     loadingCloudList,
-    showImportPrompt,
     busyAction,
     refreshCloudProjects,
     saveToCloudNow,
     saveAsNewCloudProject,
     openCloudProject,
     resolveConflict,
-    confirmImportToCloud,
-    dismissImportPrompt,
     detachToLocal,
     signOut,
   };

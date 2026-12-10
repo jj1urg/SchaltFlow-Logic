@@ -4466,6 +4466,23 @@ body,
   position: relative;
 }
 
+.cloud-status-pill {
+  position: relative;
+}
+
+.cloud-unlinked-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 1.5px solid var(--bg-panel, #0f172a);
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.85);
+  pointer-events: none;
+}
+
 .cloud-status-pill.tone-green {
   border-color: rgba(34, 197, 94, 0.45);
   background: rgba(34, 197, 94, 0.14);
@@ -4603,23 +4620,54 @@ body,
   }
 }
 
+.cloud-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(2px);
+  z-index: 899;
+}
+
 .cloud-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 280px;
+  position: fixed;
+  width: 290px;
   background: var(--bg-panel, #0f172a);
   border: 1px solid var(--border-strong, #334155);
   border-radius: 10px;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
-  z-index: 300;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
+  z-index: 900;
   overflow: hidden;
+  max-height: calc(100dvh - 76px);
+  display: flex;
+  flex-direction: column;
+}
+
+.cloud-popover.portal-sheet {
+  top: max(54px, calc(env(safe-area-inset-top) + 46px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(350px, calc(100vw - 20px));
+  border-radius: 12px;
+}
+
+.cloud-popover.portal-sheet .cloud-menu-item,
+.cloud-popover.portal-sheet .cloud-project-item {
+  min-height: 44px;
+  padding: 10px 12px;
+  font-size: 13.5px;
 }
 
 .cloud-popover-header {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border-strong, #334155);
   background: rgba(15, 23, 42, 0.65);
+}
+
+.cloud-popover-header-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .cloud-popover-user {
@@ -4675,6 +4723,16 @@ body,
 
 .cloud-menu-item:hover:not(:disabled) {
   background: rgba(56, 189, 248, 0.14);
+}
+
+.cloud-menu-item.primary {
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  font-weight: 600;
+}
+
+.cloud-menu-item.primary:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.25);
 }
 
 .cloud-menu-item.danger {
@@ -4773,6 +4831,10 @@ body,
 
 .cloud-modal {
   width: 520px;
+}
+
+.cloud-modal .modal-footer {
+  justify-content: flex-end;
 }
 
 .cloud-modal-lead {

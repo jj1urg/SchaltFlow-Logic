@@ -6,6 +6,16 @@
 
 ---
 
+## 2026-12-11 — v0.28-r1.0 クラウド同期動線の改善（自動モーダル廃止・未連携バッジ）およびタッチ端末向け Portal ポップオーバー対応
+
+### 実施内容
+
+- **非侵入型クラウド保存動線へ刷新** (`src/core/cloudSync.ts`, `src/store/useCloudSync.ts`, `src/components/CloudSyncUi.tsx`, `src/App.tsx`, `tests/cloud_sync.test.ts`):
+  - サインイン後にエディタを開いた際の割り込み自動モーダル（`CloudImportPromptModal`）を廃止し、未連携ローカル編集中はクラウドアイコンの青いドットバッジ（`shouldShowUnlinkedCloudBadge`）とメニュー先頭の「このプロジェクトをクラウドへ保存」ボタンから任意タイミングで保存・切替できるようにしました。
+- **スマホ・タブレット向けクラウドメニュー操作対応** (`src/components/CloudSyncUi.tsx`, `src/styles.css`):
+  - `.cloud-popover` を `createPortal(..., document.body)` 描画に変更してタッチ UI ツールバー（`overflow-x: auto`）によるクリッピングを解消し、`pointerdown` 外側タップ閉じ・バックドロップ付きシート表示・44px タップ領域に対応しました。
+  - `.cloud-modal .modal-footer` のボタン配置を `SchaltFlow-Analog` と統一しました。
+
 ## 2026-12-10 — v0.28-r0.0 SchaltFlow Hub クラウド同期統合（自動保存・楽観的ロック 3 択競合解決・初回インポート提案・アカウントメニュー）
 
 ### 実施内容

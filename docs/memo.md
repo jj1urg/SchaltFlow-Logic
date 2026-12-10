@@ -11,29 +11,22 @@ generated:
 
 ## 今後の展望
 
-* プロジェクト名を「SchaltFlow」に変更
-  * 各サービスの名前は下記の通り
-    * LogicFlow Suite -> SchaltFlow または SchaltFlow Suite
-    * LogicFlow -> SchaltFlow Logic (サブドメイン名: schaltflow-logic)
-      * LogicFlow Visualizer for VSCode -> SchaltFlow Logic for VSCode
-    * LogicFlow Analog -> SchaltFlow Analog (サブドメイン名: schaltflow-analog)
-    * LogicFlow Power Simulator -> SchaltFlow Digital (サブドメイン名: schaltflow-digital)
+all:
+* CloudSyncUi.tsx CloudImportPromptModal について
+  * LogicとAnalogで「ローカルのまま続行」ボタンの位置が違う
+  * ログインしてからアプリを開くといきなりローカル・クラウド選択画面が出てくるが、そもそも最初から出てこない方が嬉しい
+    * でもそうすると他で出す場面無いよな...
+    * ちょっとCloudSyncの動線を再考した方がいいか?
+* CloudSyncUi.tsx CloudSyncToolbarControlsのタッチ操作が実装されていない
 
-* void frameworkを導入したい
+on Hub:
+* それぞれのアプリケーションのタグ表示 .pill-list について
+  * Analogの90° Routingはわざわざ書かなくて良い
+  * AnalogもPWAに対応させたので、AnalogにもPWAを追記するか、Logic含め削除するかのどちらかに統一
 
-* ダッシュボードページを作りたい
-  * 各サービス(現在はLogicとAnalog)を共通アカウントで管理する
-  * サブドメインはschaltflow
-  * そもそもサブドメインですべてのサービスを分けるか、一つのサブドメインに複数のパスで分けるのか要相談
-    * リポジトリが別なのでサブドメイン区別？
+on Analog:
+* from issue: 回路図エクスポート画面にて、アスペクト比を「自動（回路にフィット）」以外にし、収め方を「切り抜き（Crop）」にした際、切り抜き領域が回路図に合わせて調整されない
+  * 手で調整ができて、範囲に収まっていないことを把握しているなら最初から入るように調整していただきたい
 
-* プロジェクト管理画面
-  * R2を圧迫しないか要相談
-
-* そろそろログイン機能の追加
-  * SchaltFlow Suite全体のアカウントを作成し、D1で管理かな？
-  * プロジェクトをR2で管理し、同一アカウントでログインしたら同期される機能
-  * アカウントはソーシャルログインのみ(こちらでパスワード認証、保存はしたくない)
-  * あくまでログインしたら同期ができるから便利になるよ、だけ
-
-* 意見を述べられるようにしたいので、github issue作成ページに飛べるように機能追加
+question:
+* sessionテーブルは漏れるとまずいとのことだが、もし漏れても有効期限がある？

@@ -44,7 +44,7 @@ import {
   Wire,
 } from '../core/types';
 
-const STORAGE_KEY = 'logicflow_project_v1';
+const STORAGE_KEY = 'schaltflow-logic:project';
 const MAX_HISTORY = 80;
 
 function uid(prefix: string): string {
@@ -1194,7 +1194,7 @@ export function useProjectStore() {
     [showToast],
   );
 
-  /** Import another .lcirc.json project or circuit file as reusable module(s) into current project! */
+  /** Import another .sflogic.json (or legacy .lcirc.json) project or circuit file as reusable module(s) into current project! */
   const importExternalModuleFile = useCallback(
     (jsonStr: string, filename: string) => {
       const parsed = JSON.parse(jsonStr);
@@ -1208,7 +1208,7 @@ export function useProjectStore() {
         importedCircuits = [parsed as CircuitDocument];
         topId = parsed.id;
       } else {
-        throw new Error('モジュールファイル形式(.lcirc.json)として認識できません');
+        throw new Error('モジュールファイル形式(.sflogic.json / .lcirc.json)として認識できません');
       }
 
       const idRemap = new Map<string, string>();

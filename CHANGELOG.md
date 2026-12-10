@@ -6,6 +6,22 @@
 
 ---
 
+## 2026-12-10 — v0.27-r0.0 SchaltFlow Logic リブランド・`/logic/` サブパス配信対応・`.sflogic.json` 拡張子・GitHub Issue フィードバック導線追加
+
+### 実施内容
+
+- **SchaltFlow Logic リブランド＆単一サブドメイン (`/logic/`) サブパス配信対応** (`wrangler.jsonc`, `vite.config.ts`, `package.json`, `index.html`, `public/manifest.webmanifest`, `public/sw.js`, `public/_headers`, `src/main.tsx`, `src/components/TopBar.tsx`, `src/core/samples.ts`, `src/core/hdl.ts`):
+  - Worker 名を `schaltflow-logic` に変更し、`assets.base_path = "/logic"` および Vite `base: '/logic/'`（開発時 `/api` プロキシ設定含む）へ対応しました。
+  - 同一オリジン配下（`https://schaltflow.arrow-xt.com/logic/`）で他アプリや `/api/*` と衝突しないよう、`localStorage` キーを `schaltflow-logic:*` へ名前空間分離し、PWA マニフェストおよび Service Worker (`sw.js`) のスコープ・キャッシュ削除対象・フェッチ対象を `/logic/` 配下へ厳密に限定しました。
+  - OGP / Twitter Card メタタグ・サンプルプロジェクト名・Verilog 出力コメント・JSON Netlist フォーマット (`schaltflow-logic-netlist-v1`) を `SchaltFlow Logic` へ更新しました。
+- **プロジェクト保存拡張子の刷新と後方互換維持** (`src/App.tsx`, `src/components/TopBar.tsx`, `src/store/useProjectStore.ts`, `src/components/Modals.tsx`):
+  - 保存時の拡張子を `.sflogic.json` へ刷新し、読込および外部モジュール取込では旧 `.lcirc.json` も引き続きそのまま開ける後方互換を維持しました。
+- **GitHub Issue フィードバック・不具合報告導線の追加** (`src/core/feedback.ts`, `src/components/TopBar.tsx`, `src/App.tsx`, `.github/ISSUE_TEMPLATE/`, `tests/debug_watch_popup.test.ts`):
+  - 上部ツールバーにフィードバックボタンを追加し、アプリバージョン・OS/ブラウザ大分類・画面サイズ／向き／DPR・PWA/UI モード・ポインタ／タッチ／入力モード・実行／配線設定（個人情報なし）を自動入力した `jj1urg/SchaltFlow-Logic` の Issue 作成画面を別タブで開けるようにしました。
+  - `.github/ISSUE_TEMPLATE/`（`bug_report.yml`, `feature_request.yml`, `config.yml`）を整備しました。
+- **ドキュメント・ワークスペースガイド更新** (`AGENTS.md`, `README.md`, `docs/index.md`, `docs/architecture.md`):
+  - `SchaltFlow-Suite` 3 リポジトリ構成・新ドメイン URL・サブパス運用ルールを反映しました。
+
 ## 2026-12-07 — v0.26-r3.0 HDL テスト大幅拡充（符号付き演算・式境界・`always` 構文・構文診断・再合成・TD4 命令実行）および潜在バグ 7 件修正
 
 ### 実施内容

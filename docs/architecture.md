@@ -1,6 +1,6 @@
 ---
 type: architecture
-title: LogicFlow アーキテクチャ設計書
+title: SchaltFlow Logic アーキテクチャ設計書
 description: 技術選定、ディレクトリ構成、4 値論理シミュレーションエンジン、A* ルータ、Cloudflare Workers デプロイ構成
 tags: [architecture, simulator, routing, canvas, hdl, cloudflare-workers]
 generated:
@@ -8,7 +8,7 @@ generated:
   at: 2026-11-27T15:08:00+09:00
 ---
 
-# LogicFlow アーキテクチャ設計書
+# SchaltFlow Logic アーキテクチャ設計書
 
 ## 1. 技術選定と構成方針
 
@@ -25,7 +25,7 @@ generated:
 ## 2. ディレクトリ構成
 
 ```text
-LogicFlow/
+SchaltFlow-Logic/
 ├── README.md                   # 公開用トップページ・操作概要
 ├── CHANGELOG.md                # 変更履歴（vx.y-rz.w）
 ├── LICENSE                     # MIT License
@@ -47,6 +47,7 @@ LogicFlow/
 │   │   ├── simulator.ts        # 階層対応 4値論理シミュレータ (順序回路状態分離・事前コンパイル)
 │   │   ├── routing.ts          # 障害物・ワイヤー重なり回避 A* 直交ルータ & 自由配線
 │   │   ├── hdl.ts              # Verilog/SystemVerilog インポータ (Stub 生成) & ネットリスト出力
+│   │   ├── feedback.ts         # GitHub Issue フィードバック URL 生成（個人情報なし）
 │   │   └── samples.ts          # 初期サンプルプロジェクト（2bit加算器 / 4値バス / カウンタ）
 │   ├── canvas/                 # Canvas 2D 描画・ヒットテスト層
 │   │   ├── hitTest.ts          # ワールド座標変換、ピン/ゲート/ワイヤー/矩形ヒット判定
@@ -95,7 +96,7 @@ LogicFlow/
 
 ## 5. Cloudflare Workers デプロイ構成
 
-- **公開 URL**: https://logicflow.arrow-xt.com（Cloudflare Workers と連携し、`main` ブランチの内容をそのまま静的アセットとして配信）
+- **公開 URL**: https://schaltflow.arrow-xt.com/logic/（Cloudflare Workers `schaltflow-logic` と連携し、`main` ブランチの内容を静的アセットとして配信）
 
 手動デプロイ手順:
 
@@ -104,4 +105,4 @@ npm run build
 npx wrangler deploy
 ```
 
-`wrangler.jsonc` に `assets.directory = "./dist"` と SPA フォールバックが設定済みのため、そのままデプロイできます。
+`wrangler.jsonc` に `name: "schaltflow-logic"`, `assets.directory = "./dist"`, `assets.base_path = "/logic"`, `not_found_handling = "single-page-application"` が設定済みであり、`vite.config.ts` の `base: '/logic/'` と対応しています。

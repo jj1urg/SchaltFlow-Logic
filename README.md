@@ -1,10 +1,10 @@
-# LogicFlow
+# SchaltFlow Logic
 
 **Verilog / SystemVerilog インポート対応・リアルタイム 4 値論理回路シミュレータ**
 
-- **ライブデモ (Web App)**: https://logicflow.arrow-xt.com （Cloudflare Workers により `main` ブランチの内容をそのまま公開中）
+- **ライブデモ (Web App)**: https://schaltflow.arrow-xt.com/logic/ （Cloudflare Workers `schaltflow-logic` により公開）
 
-LogicFlow は、ブラウザ上で直感的に論理ゲートや階層モジュールを配置・配線し、`0` / `1` / `X` / `Z` の 4 値信号をリアルタイムに可視化しながらシミュレーションできる Web ベースの論理回路シミュレータです。
+SchaltFlow Logic（旧 LogicFlow）は、ブラウザ上で直感的に論理ゲートや階層モジュールを配置・配線し、`0` / `1` / `X` / `Z` の 4 値信号をリアルタイムに可視化しながらシミュレーションできる Web ベースの論理回路シミュレータです。
 
 <!-- スクリーンショットを docs/assets/screenshot.png に配置したら以下のコメントを解除してください -->
 <!-- ![LogicFlow Screenshot](./docs/assets/screenshot.png) -->
@@ -80,7 +80,7 @@ LogicFlow は、ブラウザ上で直感的に論理ゲートや階層モジュ�
 ### ディレクトリ概要
 
 ```text
-LogicFlow/
+SchaltFlow-Logic/
 ├── src/
 │   ├── core/        # 4値論理・シミュレータ・A*ルータ・HDL合成/出力・カタログ（DOM非依存）
 │   ├── canvas/      # Canvas 2D レンダラ・ヒットテスト
@@ -108,7 +108,7 @@ LogicFlow/
 # 依存パッケージのインストール
 npm install
 
-# 開発サーバ起動 (http://127.0.0.1:5173)
+# 開発サーバ起動 (http://127.0.0.1:5173/logic/)
 npm run dev
 
 # テスト実行
@@ -123,7 +123,7 @@ npm run build
 
 ### Cloudflare Workers へのデプロイ
 
-本番環境（https://logicflow.arrow-xt.com）は Cloudflare Workers と連携しており、`main` ブランチの内容がそのままデプロイされます。手動デプロイを行う場合は以下を実行します：
+本番環境（https://schaltflow.arrow-xt.com/logic/）は Cloudflare Workers（`schaltflow-logic`）と連携しており、`main` ブランチの内容がそのままデプロイされます。手動デプロイを行う場合は以下を実行します：
 
 ```bash
 npm run build

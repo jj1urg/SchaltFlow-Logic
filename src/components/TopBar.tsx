@@ -9,6 +9,7 @@ import {
   GitBranch,
   Grid,
   HelpCircle,
+  MessageSquarePlus,
   Pause,
   Play,
   Plus,
@@ -64,6 +65,7 @@ interface TopBarProps {
   watchCount: number;
   onToggleWatchPanel: () => void;
   onOpenShortcuts: () => void;
+  onOpenFeedback: () => void;
   onLoadSample: () => void;
 }
 
@@ -103,6 +105,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   watchCount,
   onToggleWatchPanel,
   onOpenShortcuts,
+  onOpenFeedback,
   onLoadSample,
 }) => {
   const openFileRef = useRef<HTMLInputElement>(null);
@@ -135,9 +138,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="topbar-row main-toolbar">
         {/* Brand + Project Name */}
         <div className="toolbar-group brand-group">
-          <div className="brand-logo" title={`LogicFlow ${APP_VERSION.full}`}>
+          <div className="brand-logo" title={`SchaltFlow Logic ${APP_VERSION.full}`}>
             <Cpu size={18} className="accent-green" />
-            <span className="brand-logo-text">LogicFlow</span>
+            <span className="brand-logo-text">
+              SchaltFlow <span className="accent-green">Logic</span>
+            </span>
             <span className="brand-version">{APP_VERSION.short}</span>
           </div>
           <input
@@ -256,7 +261,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             className="pill-btn"
             onClick={() => openFileRef.current?.click()}
-            title="保存したプロジェクト(.lcirc.json)を開く"
+            title="保存したプロジェクト(.sflogic.json / .lcirc.json)を開く"
           >
             <FolderOpen size={14} />
             <span>プロジェクトを開く</span>
@@ -312,6 +317,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
           <button
             className="icon-btn"
+            onClick={onOpenFeedback}
+            title="フィードバック・不具合報告 (GitHub Issue)"
+            aria-label="フィードバック・不具合報告 (GitHub Issue)"
+          >
+            <MessageSquarePlus size={15} />
+          </button>
+          <button
+            className="icon-btn"
             onClick={onOpenShortcuts}
             title="操作ガイド・ショートカット一覧 (?)"
           >
@@ -321,7 +334,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <input
             ref={openFileRef}
             type="file"
-            accept=".json,.lcirc.json"
+            accept=".json,.sflogic.json,.lcirc.json"
             style={{ display: 'none' }}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -332,7 +345,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <input
             ref={importModRef}
             type="file"
-            accept=".json,.lcirc.json"
+            accept=".json,.sflogic.json,.lcirc.json"
             style={{ display: 'none' }}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -370,7 +383,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     e.preventDefault();
                     return;
                   }
-                  e.dataTransfer.setData('application/logicflow-tab', c.id);
+                  e.dataTransfer.setData('application/schaltflow-logic-tab', c.id);
                   e.dataTransfer.effectAllowed = 'move';
                   setDragTabId(c.id);
                 }}
@@ -389,7 +402,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  const fromId = e.dataTransfer.getData('application/logicflow-tab') || dragTabId;
+                  const fromId =
+                    e.dataTransfer.getData('application/schaltflow-logic-tab') || dragTabId;
                   const rect = e.currentTarget.getBoundingClientRect();
                   const position: 'before' | 'after' =
                     e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';

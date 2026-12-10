@@ -1,15 +1,18 @@
-// LogicFlow Lightweight PWA Service Worker
+// SchaltFlow Logic Lightweight PWA Service Worker
+// - Scoped strictly to /logic/ so /api/*, /analog/*, and / hub routes are never intercepted
 // - Network-first for HTML navigations so Cloudflare Workers deploys update immediately
-// - Stale-while-revalidate for same-origin static assets for instant offline startup
+// - Stale-while-revalidate for /logic/* static assets for instant offline startup
 
-const CACHE_NAME = 'logicflow-static-v0.26-r2.0';
+const BASE_PATH = '/logic/';
+const CACHE_PREFIX = 'schaltflow-logic-static-';
+const CACHE_NAME = `${CACHE_PREFIX}v0.27-r0.0`;
 const PRECACHE_URLS = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/favicon.svg',
-  '/favicon-32.png',
-  '/icon-192.png',
+  `${BASE_PATH}`,
+  `${BASE_PATH}index.html`,
+  `${BASE_PATH}manifest.webmanifest`,
+  `${BASE_PATH}favicon.svg`,
+  `${BASE_PATH}favicon-32.png`,
+  `${BASE_PATH}icon-192.png`,
 ];
 
 self.addEventListener('install', (event) => {
@@ -27,7 +30,13 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
+        Promise.all(
+          keys
+            .filter(
+              (k) => k !== CACHE_NAME && (k.startsWith(CACHE_PREFIX) || k.startsWith('logicflow-')),
+            )
+            .map((k) => caches.delete(k)),
+        ),
       )
       .then(() => self.clients.claim()),
   );
@@ -39,6 +48,8 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Never intercept Hub (/), API (/api/*), or sibling apps (/analog/*, /digital/*)
+  if (!url.pathname.startsWith(BASE_PATH)) return;
 
   // Navigation requests: network-first, fallback to cached app shell when offline
   if (req.mode === 'navigate') {
@@ -47,16 +58,18 @@ self.addEventListener('fetch', (event) => {
         .then((res) => {
           if (res.ok) {
             const clone = res.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+            void caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(`${BASE_PATH}index.html`, clone));
           }
           return res;
         })
-        .catch(() => caches.match('/index.html')),
+        .catch(() => caches.match(`${BASE_PATH}index.html`)),
     );
     return;
   }
 
-  // Same-origin static assets: stale-while-revalidate
+  // Same-origin /logic/* static assets: stale-while-revalidate
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkFetch = fetch(req)

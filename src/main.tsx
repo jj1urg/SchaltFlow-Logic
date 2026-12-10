@@ -9,10 +9,11 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>,
 );
 
-// Register lightweight PWA Service Worker in production builds
+// Register lightweight PWA Service Worker scoped strictly to BASE_URL (/logic/)
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js').catch(() => {
+    const base = import.meta.env.BASE_URL;
+    void navigator.serviceWorker.register(`${base}sw.js`, { scope: base }).catch(() => {
       // Ignore registration failures in restricted contexts
     });
   });

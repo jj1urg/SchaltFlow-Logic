@@ -1,8 +1,8 @@
 ---
 type: specification
-title: LogicFlow 要件定義書
-description: LogicFlowの初期の要件定義書、基本的にもう書き換えない
-tags: [logicflow]
+title: SchaltFlow-Logic 要件定義書
+description: SchaltFlow-Logicの初期の要件定義書、基本的にもう書き換えない
+tags: [schaltflow]
 generated:
   by: person/jj1urg
 ---

@@ -3,14 +3,14 @@ import pkg from '../../package.json';
 export interface FormattedAppVersion {
   /** Compact `vx.y` badge shown beside the app logo (e.g. `v0.17`) */
   short: string;
-  /** Full LogicFlow custom version string `vx.y-rz.w` (e.g. `v0.17-r0.0`) */
+  /** Full SchaltFlow Logic custom version string `vx.y-rz.w` (e.g. `v0.27-r0.0`) */
   full: string;
   /** Raw SemVer-compatible package.json version */
   raw: string;
 }
 
 /**
- * Convert SemVer-compatible `x.y.0-rz.w` (from package.json) into LogicFlow's
+ * Convert SemVer-compatible `x.y.0-rz.w` (from package.json) into SchaltFlow Logic's
  * display formats: short `vx.y` for the brand header and full `vx.y-rz.w` for tooltips.
  */
 export function formatAppVersion(rawVersion: string): FormattedAppVersion {

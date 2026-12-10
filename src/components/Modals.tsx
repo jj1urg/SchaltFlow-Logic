@@ -646,7 +646,8 @@ export const SymbolEditorModal: React.FC<{
                         onDrop={(e) => {
                           e.preventDefault();
                           const fromId =
-                            e.dataTransfer.getData('application/logicflow-symbol-pin') || dragPinId;
+                            e.dataTransfer.getData('application/schaltflow-logic-symbol-pin') ||
+                            dragPinId;
                           if (fromId) {
                             movePinToSide(fromId, side);
                           }
@@ -684,7 +685,7 @@ export const SymbolEditorModal: React.FC<{
                                       return;
                                     }
                                     e.dataTransfer.setData(
-                                      'application/logicflow-symbol-pin',
+                                      'application/schaltflow-logic-symbol-pin',
                                       p.portGateId,
                                     );
                                     e.dataTransfer.effectAllowed = 'move';
@@ -711,8 +712,9 @@ export const SymbolEditorModal: React.FC<{
                                     e.preventDefault();
                                     e.stopPropagation();
                                     const fromId =
-                                      e.dataTransfer.getData('application/logicflow-symbol-pin') ||
-                                      dragPinId;
+                                      e.dataTransfer.getData(
+                                        'application/schaltflow-logic-symbol-pin',
+                                      ) || dragPinId;
                                     if (fromId && fromId !== p.portGateId) {
                                       const rect = e.currentTarget.getBoundingClientRect();
                                       const position: 'before' | 'after' =
@@ -1249,7 +1251,8 @@ export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =
               </li>
               <li>
                 <strong>プロジェクト保存・読込・PWA:</strong>{' '}
-                編集内容はブラウザへ自動保存されるほか、上部バーから <code>.lcirc.json</code>{' '}
+                編集内容はブラウザへ自動保存されるほか、上部バーから <code>.sflogic.json</code>
+                （旧 <code>.lcirc.json</code> も読込対応）{' '}
                 形式で保存・読込、別プロジェクトのモジュール取り込みができます。ブラウザの「ホーム画面に追加
                 / アプリをインストール」でオフライン利用にも対応しています。
               </li>

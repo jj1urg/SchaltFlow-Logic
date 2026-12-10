@@ -244,7 +244,10 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
       e.preventDefault();
       return;
     }
-    e.dataTransfer.setData('application/logicflow-gate', JSON.stringify({ type, subcircuitId }));
+    e.dataTransfer.setData(
+      'application/schaltflow-logic-gate',
+      JSON.stringify({ type, subcircuitId }),
+    );
     e.dataTransfer.effectAllowed = 'copyMove';
     // Suppress the default browser list-row drag ghost so we render the real gate/module symbol instead!
     e.dataTransfer.setDragImage(getTransparentDragImage(), 0, 0);
@@ -465,7 +468,7 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
             onDragStart={(e) => {
               e.stopPropagation();
               reorderDragRef.current = { kind: reorder.kind, id: c.id };
-              e.dataTransfer.setData('application/logicflow-palette-reorder', c.id);
+              e.dataTransfer.setData('application/schaltflow-logic-palette-reorder', c.id);
               e.dataTransfer.effectAllowed = 'move';
             }}
             onDragEnd={(e) => {
@@ -794,7 +797,7 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                               e.stopPropagation();
                               reorderDragRef.current = { kind: 'hdl-project', id: bundle.id };
                               e.dataTransfer.setData(
-                                'application/logicflow-palette-reorder',
+                                'application/schaltflow-logic-palette-reorder',
                                 bundle.id,
                               );
                               e.dataTransfer.effectAllowed = 'move';

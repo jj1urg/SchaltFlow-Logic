@@ -1,0 +1,16 @@
+name: 機能要望・ご意見 (Feature Request / Feedback)
+description: 新機能のアイデア、操作性の改善提案、ご意見などをお寄せください
+labels: ['enhancement']
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: ご要望・ご意見の内容
+      description: どのような機能や改善があると嬉しいか、利用シーンとあわせてご記入ください。
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 補足・参考情報（任意）
+      description: 参考にしたいツールや表現、スクリーンショットなどがあればご記入ください。

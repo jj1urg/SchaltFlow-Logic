@@ -308,7 +308,7 @@ describe('Wire Routing & HDL Import / Netlist Export', () => {
     expect(v).toContain('module _2bit_Adder_Live');
 
     const j = JSON.parse(exportJsonNetlist(project, 'circ_full_adder'));
-    expect(j.format).toBe('logicflow-netlist-v1');
+    expect(j.format).toBe('schaltflow-logic-netlist-v1');
     expect(j.nets.length).toBeGreaterThan(0);
 
     const d = exportDotGraph(project, 'circ_full_adder');

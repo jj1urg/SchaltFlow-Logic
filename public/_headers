@@ -1,24 +1,28 @@
-/og-image.png
+/logic/og-image.png
   Content-Type: image/png
   Cache-Control: public, max-age=86400
   Access-Control-Allow-Origin: *
 
-/favicon.svg
+/logic/favicon.svg
   Content-Type: image/svg+xml
   Cache-Control: public, max-age=86400
 
-/favicon-32.png
+/logic/favicon-32.png
   Content-Type: image/png
   Cache-Control: public, max-age=86400
 
-/icon-192.png
+/logic/icon-192.png
   Content-Type: image/png
   Cache-Control: public, max-age=86400
 
-/icon-512.png
+/logic/icon-512.png
   Content-Type: image/png
   Cache-Control: public, max-age=86400
 
-/manifest.webmanifest
+/logic/manifest.webmanifest
   Content-Type: application/manifest+json
   Cache-Control: public, max-age=3600
+
+/logic/sw.js
+  Content-Type: application/javascript; charset=utf-8
+  Cache-Control: no-cache

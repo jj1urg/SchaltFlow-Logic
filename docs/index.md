@@ -1,16 +1,16 @@
 ---
 type: index
-title: LogicFlow Knowledge Index
-description: LogicFlow プロジェクトの設計・機能仕様・運用ルールを束ねる OKF ナレッジインデックス
-tags: [index, okf, logicflow]
+title: SchaltFlow Logic Knowledge Index
+description: SchaltFlow Logic（旧 LogicFlow）プロジェクトの設計・機能仕様・運用ルールを束ねる OKF ナレッジインデックス
+tags: [index, okf, schaltflow, schaltflow-logic, logicflow]
 generated:
   by: agent/antigravity
   at: 2026-11-27T15:08:00+09:00
 ---
 
-# LogicFlow Knowledge Index
+# SchaltFlow Logic Knowledge Index
 
-この `docs/` ディレクトリは、**Open Knowledge Format (OKF)** に準拠した LogicFlow の Knowledge Bundle です。人間と AI エージェントの双方が、必要なコンテキストへ段階的に辿れるように構成しています。
+この `docs/` ディレクトリは、**Open Knowledge Format (OKF)** に準拠した SchaltFlow Logic の Knowledge Bundle です。人間と AI エージェントの双方が、必要なコンテキストへ段階的に辿れるように構成しています。
 
 ---
 

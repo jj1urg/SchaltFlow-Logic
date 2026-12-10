@@ -398,7 +398,7 @@ export function createSampleProject(): ProjectDocument {
 
   const project: ProjectDocument = {
     version: 1,
-    name: 'LogicFlow Starter Project',
+    name: 'SchaltFlow Logic Starter Project',
     activeCircuitId: 'circ_main',
     openTabIds: ['circ_main', 'circ_4state'],
     circuits: {

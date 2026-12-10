@@ -488,7 +488,7 @@ describe('JSON Netlist, DOT Graph & Project Serialization Exports', () => {
     const jsonStr = exportJsonNetlist(proj, 'circ_full_adder');
     const netlist = JSON.parse(jsonStr);
 
-    expect(netlist.format).toBe('logicflow-netlist-v1');
+    expect(netlist.format).toBe('schaltflow-logic-netlist-v1');
     expect(netlist.module).toBe('FullAdder');
     expect(netlist.instances.length).toBe(10);
     // Verify named nets A, B, Cin, S, Cout exist and carry bit widths

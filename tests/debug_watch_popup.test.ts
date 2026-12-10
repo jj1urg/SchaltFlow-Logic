@@ -15,6 +15,7 @@ import {
   WatchTarget,
   WaveformStep,
 } from '../src/core/debug';
+import { buildFeedbackIssueUrl } from '../src/core/feedback';
 import { importVerilogToCircuits } from '../src/core/hdl';
 import { BIT_0, BIT_1, BIT_X, BIT_Z, fromInt, fromLiteral } from '../src/core/logic4';
 import { createEmptySequentialState, simulateCircuit } from '../src/core/simulator';
@@ -341,7 +342,7 @@ describe('Live Subcircuit Popup & Signal Watch / Waveform Helpers', () => {
     expect(parseStoredWatchTargets(null)).toEqual([]);
   });
 
-  it('6. formats package.json SemVer version into LogicFlow short vx.y and full vx.y-rz.w strings', () => {
+  it('6. formats package.json SemVer version into SchaltFlow Logic short vx.y and full vx.y-rz.w strings', () => {
     expect(formatAppVersion('0.17.0-r0.0')).toEqual({
       short: 'v0.17',
       full: 'v0.17-r0.0',
@@ -421,5 +422,31 @@ describe('Live Subcircuit Popup & Signal Watch / Waveform Helpers', () => {
     expect(reorderOpenTabIds(proj, 'missing', 'c1', 'before')).toEqual(['c1', 'c2', 'c3']);
     // Original openTabIds was not mutated
     expect(proj.openTabIds).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('9. builds a prefilled SchaltFlow-Logic GitHub Issue feedback URL without PII', () => {
+    const urlStr = buildFeedbackIssueUrl('v0.27-r0.0', {
+      viewportWidth: 1440,
+      viewportHeight: 900,
+      devicePixelRatio: 2,
+      isTouchUi: false,
+      coarsePointer: false,
+      maxTouchPoints: 0,
+      isStandalone: false,
+      inputMode: 'trackpad',
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      settingsSummary: 'sim=realtime, route=grid',
+    });
+    const url = new URL(urlStr);
+    expect(url.origin + url.pathname).toBe('https://github.com/jj1urg/SchaltFlow-Logic/issues/new');
+    const body = url.searchParams.get('body') ?? '';
+    expect(body).toContain('SchaltFlow Logic (v0.27-r0.0)');
+    expect(body).toContain('OS / Browser: macOS / Chrome');
+    expect(body).toContain('1440x900 (landscape, DPR 2x)');
+    expect(body).toContain('browser / desktop-ui');
+    expect(body).toContain('fine pointer (touch: off) / mode: trackpad');
+    expect(body).toContain('sim=realtime, route=grid');
+    expect(body).not.toContain('131.0.0.0');
   });
 });

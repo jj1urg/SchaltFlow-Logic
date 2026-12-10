@@ -32,14 +32,16 @@ import {
   WatchTarget,
   WaveformStep,
 } from './core/debug';
+import { buildFeedbackIssueUrl } from './core/feedback';
 import { GateInstance, GateType, Point, ProjectDocument, Wire } from './core/types';
+import { APP_VERSION } from './core/version';
 import { useProjectStore } from './store/useProjectStore';
 
 const LEFT_SIDEBAR_MIN_W = 248;
 const RIGHT_SIDEBAR_MIN_W = 272;
 const SIDEBAR_MAX_W = 560;
-const LEFT_SIDEBAR_STORAGE_KEY = 'logicflow:leftSidebarWidth';
-const RIGHT_SIDEBAR_STORAGE_KEY = 'logicflow:rightSidebarWidth';
+const LEFT_SIDEBAR_STORAGE_KEY = 'schaltflow-logic:leftSidebarW';
+const RIGHT_SIDEBAR_STORAGE_KEY = 'schaltflow-logic:rightSidebarW';
 
 function getSidebarMaxWidth(minWidth: number): number {
   if (typeof window === 'undefined') return SIDEBAR_MAX_W;
@@ -315,7 +317,7 @@ export const App: React.FC = () => {
     }
     setShowVerilogModal(true);
   }, [editLocked, store]);
-  const WATCH_STORAGE_KEY = 'logicflow_watch_v1';
+  const WATCH_STORAGE_KEY = 'schaltflow-logic:watchTargets';
   const [livePopupPath, setLivePopupPath] = useState<string[] | null>(null);
   const [showWatchPanel, setShowWatchPanel] = useState(false);
   const [watchTargets, setWatchTargets] = useState<WatchTarget[]>(() => {
@@ -746,10 +748,10 @@ export const App: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${project.name.replace(/\s+/g, '_') || 'project'}.lcirc.json`;
+    a.download = `${project.name.replace(/\s+/g, '_') || 'project'}.sflogic.json`;
     a.click();
     URL.revokeObjectURL(url);
-    store.showToast('プロジェクトを .lcirc.json として保存しました');
+    store.showToast('プロジェクトを .sflogic.json として保存しました');
   };
 
   const handleLoadProjectFile = (file: File) => {
@@ -834,6 +836,24 @@ export const App: React.FC = () => {
         watchCount={activeWatchTargets.length}
         onToggleWatchPanel={() => setShowWatchPanel((v) => !v)}
         onOpenShortcuts={() => setShowShortcutsModal(true)}
+        onOpenFeedback={() => {
+          const isStandalone =
+            window.matchMedia('(display-mode: standalone)').matches ||
+            Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+          const url = buildFeedbackIssueUrl(APP_VERSION.full, {
+            viewportWidth: window.innerWidth,
+            viewportHeight: window.innerHeight,
+            devicePixelRatio: window.devicePixelRatio,
+            isTouchUi,
+            coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+            maxTouchPoints: navigator.maxTouchPoints ?? 0,
+            isStandalone,
+            inputMode: project.settings.inputMode ?? 'auto',
+            userAgent: navigator.userAgent,
+            settingsSummary: `sim=${project.settings.simMode}, route=${project.settings.routeMode}`,
+          });
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }}
         onLoadSample={store.loadSampleProject}
       />
 

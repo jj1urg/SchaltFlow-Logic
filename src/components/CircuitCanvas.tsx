@@ -2231,7 +2231,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
 
   const handleDragOver = (e: React.DragEvent) => {
     if (editLocked) return;
-    if (draggingGate || e.dataTransfer.types.includes('application/logicflow-gate')) {
+    if (draggingGate || e.dataTransfer.types.includes('application/schaltflow-logic-gate')) {
       e.preventDefault();
       const screenPt = getLocalScreenPt(e.clientX, e.clientY);
       const worldPt = screenToWorld(screenPt, vp);
@@ -2264,7 +2264,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     onDragOverCanvasChange(false);
     onDropComplete();
     if (editLocked) return;
-    const raw = e.dataTransfer.getData('application/logicflow-gate');
+    const raw = e.dataTransfer.getData('application/schaltflow-logic-gate');
     let payload: { type: GateType; subcircuitId?: string } | null = null;
     if (raw) {
       try {

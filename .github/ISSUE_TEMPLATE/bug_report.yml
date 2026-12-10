@@ -1,0 +1,30 @@
+name: 不具合報告 (Bug Report)
+description: 動作不良・描画崩れ・シミュレーション結果の誤りなどを報告します
+labels: ['bug']
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 発生している問題
+      description: 何が起きたか、期待する動作とどう異なるかを簡潔にご記入ください。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      description: 問題を再現するための手順をご記入ください（回路 JSON やスクリーンショットがあれば添付いただけると助かります）。
+      placeholder: |
+        1. ...を配置する
+        2. ...を配線する
+        3. ...すると問題が発生する
+  - type: input
+    id: version
+    attributes:
+      label: アプリバージョン
+      placeholder: '例: v0.27-r0.0'
+  - type: input
+    id: environment
+    attributes:
+      label: ご利用環境（任意）
+      placeholder: '例: Chrome / Safari / iPad / 画面幅 1440x900'

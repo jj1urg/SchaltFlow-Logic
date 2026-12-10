@@ -106,3 +106,9 @@ npx wrangler deploy
 ```
 
 `wrangler.jsonc` に `name: "schaltflow-logic"`, `assets.directory = "./dist"`, `assets.base_path = "/logic"`, `not_found_handling = "single-page-application"` が設定済みであり、`vite.config.ts` の `base: '/logic/'` と対応しています。
+
+## 6. SchaltFlow Hub クラウド同期 (`src/core/cloudSync.ts`, `src/store/useCloudSync.ts`, `src/components/CloudSyncUi.tsx`)
+
+- **Local-First 原則**: 未ログイン・オフライン・スタンドアロン開発時でも `/api/me` の非 JSON / ネットワーク失敗を安全に無視し、`localStorage`（`schaltflow-logic:*`）で完全動作します。
+- **自動同期と楽観的ロック**: `?project=<id>` からの読込、2.5 秒デバウンス自動保存（`PUT /api/projects/:id` + `expectedRevision`）、オフライン時 `dirty` 保持＆オンライン復帰時自動リトライ、タブ復帰時（`visibilitychange`）のリビジョン差分チェックを備えます。
+- **競合解決 (409 Conflict)**: 他端末でリビジョンが進んでいた場合は自動保存を停止し、「クラウド最新版を読込」「この端末で上書き」「別名でクラウドに新規保存」の 3 択モーダルを表示します。

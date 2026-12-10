@@ -3,6 +3,7 @@ import { Cpu, FileCode2, FolderOpen, Layers, PanelLeft, PanelRight, Plus } from 
 import { hitTestGate, screenToWorld, Viewport } from './canvas/hitTest';
 import { renderGateSymbolPreview } from './canvas/renderer';
 import { CircuitCanvas } from './components/CircuitCanvas';
+import { CloudConflictModal, CloudImportPromptModal } from './components/CloudSyncUi';
 import { ComponentPalette, DragGatePayload } from './components/ComponentPalette';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
 import { HdlDockPanel, HdlDockPosition } from './components/HdlDockPanel';
@@ -35,6 +36,7 @@ import {
 import { buildFeedbackIssueUrl } from './core/feedback';
 import { GateInstance, GateType, Point, ProjectDocument, Wire } from './core/types';
 import { APP_VERSION } from './core/version';
+import { useCloudSync } from './store/useCloudSync';
 import { useProjectStore } from './store/useProjectStore';
 
 const LEFT_SIDEBAR_MIN_W = 248;
@@ -140,7 +142,40 @@ export const App: React.FC = () => {
   const [showNetlistModal, setShowNetlistModal] = useState(false);
   const [showSymbolModal, setShowSymbolModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showConflictModal, setShowConflictModal] = useState(false);
   const [hdlSourceCircuitId, setHdlSourceCircuitId] = useState<string | null>(null);
+
+  const cloudSync = useCloudSync<ProjectDocument>({
+    appType: 'logic',
+    storageNamespace: 'schaltflow-logic',
+    project,
+    projectName: project.name,
+    hasInitialLocalWork: store.hasInitialLocalWork,
+    onApplyRemoteProject: (remoteDoc) => {
+      try {
+        store.replaceProjectDocument(remoteDoc);
+      } catch (err) {
+        store.showToast(
+          err instanceof Error ? err.message : 'クラウドデータの読み込みに失敗しました',
+        );
+      }
+    },
+    onNotify: store.showToast,
+  });
+
+  // Auto-open conflict modal whenever a new revision conflict is detected
+  const conflictRef = useRef<string | null>(null);
+  useEffect(() => {
+    const c = cloudSync.syncState.conflict;
+    const key = c ? `${c.projectId}:${c.serverProject.revision}` : null;
+    if (key && key !== conflictRef.current) {
+      conflictRef.current = key;
+      setShowConflictModal(true);
+    } else if (!key) {
+      conflictRef.current = null;
+      setShowConflictModal(false);
+    }
+  }, [cloudSync.syncState.conflict]);
   const [hdlDockPos, setHdlDockPos] = useState<HdlDockPosition>('bottom');
   const [hdlAutoEditTrigger, setHdlAutoEditTrigger] = useState(0);
   // 3-axis responsive detection:
@@ -757,6 +792,7 @@ export const App: React.FC = () => {
   const handleLoadProjectFile = (file: File) => {
     void file.text().then((txt) => {
       try {
+        cloudSync.detachToLocal();
         store.loadProjectJson(txt);
       } catch (err) {
         store.showToast(err instanceof Error ? err.message : 'ファイル読み込みに失敗しました');
@@ -854,7 +890,25 @@ export const App: React.FC = () => {
           });
           window.open(url, '_blank', 'noopener,noreferrer');
         }}
-        onLoadSample={store.loadSampleProject}
+        onLoadSample={() => {
+          cloudSync.detachToLocal();
+          store.loadSampleProject();
+        }}
+        cloudSync={{
+          authChecked: cloudSync.authChecked,
+          user: cloudSync.user,
+          quota: cloudSync.quota,
+          syncState: cloudSync.syncState,
+          cloudProjects: cloudSync.cloudProjects,
+          loadingCloudList: cloudSync.loadingCloudList,
+          busyAction: cloudSync.busyAction,
+          onRefreshCloudProjects: () => void cloudSync.refreshCloudProjects(),
+          onSaveToCloudNow: () => void cloudSync.saveToCloudNow(),
+          onSaveAsNewCloudProject: () => void cloudSync.saveAsNewCloudProject(),
+          onOpenCloudProject: (id) => void cloudSync.openCloudProject(id),
+          onOpenConflictModal: () => setShowConflictModal(true),
+          onSignOut: () => void cloudSync.signOut(),
+        }}
       />
 
       <main className="workspace-main">
@@ -1274,6 +1328,26 @@ export const App: React.FC = () => {
       )}
 
       {showShortcutsModal && <ShortcutsModal onClose={() => setShowShortcutsModal(false)} />}
+
+      {showConflictModal && cloudSync.syncState.conflict && (
+        <CloudConflictModal
+          conflict={cloudSync.syncState.conflict}
+          currentProjectName={project.name}
+          busy={cloudSync.busyAction}
+          onResolve={(choice, newName) => void cloudSync.resolveConflict(choice, newName)}
+          onClose={() => setShowConflictModal(false)}
+        />
+      )}
+
+      {cloudSync.showImportPrompt && cloudSync.user && (
+        <CloudImportPromptModal
+          projectName={project.name}
+          userName={cloudSync.user.name}
+          busy={cloudSync.busyAction}
+          onConfirmImport={() => void cloudSync.confirmImportToCloud()}
+          onDismiss={cloudSync.dismissImportPrompt}
+        />
+      )}
 
       {draggingGate && dragCursor && !dragOverCanvas && (
         <DragSymbolOverlay

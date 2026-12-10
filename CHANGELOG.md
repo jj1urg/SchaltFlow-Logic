@@ -6,6 +6,16 @@
 
 ---
 
+## 2026-12-10 — v0.28-r0.0 SchaltFlow Hub クラウド同期統合（自動保存・楽観的ロック 3 択競合解決・初回インポート提案・アカウントメニュー）
+
+### 実施内容
+
+- **DOM 非依存クラウド同期クライアント＆状態機械を TDD 実装** (`src/core/cloudSync.ts`, `tests/cloud_sync.test.ts`):
+  - `/api/me` セッション確認（未ログイン・オフライン・スタンドアロン開発時でも Local-First で透過動作）、`?project=<id>` URL 解析・書き換え、2.5 秒デバウンス自動保存、オフライン `dirty` 保持＆オンライン復帰リトライ、タブ復帰時 (`visibilitychange`) リビジョン確認、409 競合 3 択解決（クラウド最新版を読込 / この端末で上書き / 別名で新規保存）を実装しました。
+- **React 同期フック・TopBar アイコン化＆即時ツールチップ・モーダル統合** (`src/store/useCloudSync.ts`, `src/store/useProjectStore.ts`, `src/components/CloudSyncUi.tsx`, `src/components/TopBar.tsx`, `src/App.tsx`, `src/styles.css`, `public/sw.js`):
+  - ヘッダー左に SchaltFlow ダッシュボード (`/`) への戻りボタン、右側に同期ステータス・アカウントメニューを追加しつつ、上部ツールバーを既存順のままアイコンのみ＋ホバー即時ツールチップ (`data-tooltip`) 化して PC 画面での 1 段表示を実現しました。
+  - 競合解決モーダルおよび初回サインイン時のローカルプロジェクトクラウド保存提案モーダルを追加しました。
+
 ## 2026-12-10 — v0.27-r0.1 OGP プレビュー画像 (`og-image.png`) を SchaltFlow Logic デザインへ刷新
 
 ### 実施内容

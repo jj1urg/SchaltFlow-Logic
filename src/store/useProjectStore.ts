@@ -62,7 +62,7 @@ function cloneProject(p: ProjectDocument): ProjectDocument {
   return JSON.parse(JSON.stringify(p));
 }
 
-function loadInitialProject(): ProjectDocument {
+function loadInitialProjectState(): { project: ProjectDocument; fromLocalStorage: boolean } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -74,13 +74,13 @@ function loadInitialProject(): ProjectDocument {
         Object.keys(parsed.circuits).length > 0 &&
         (parsed.activeCircuitId === '' || Boolean(parsed.circuits[parsed.activeCircuitId]))
       ) {
-        return parsed;
+        return { project: parsed, fromLocalStorage: true };
       }
     }
   } catch {
     // ignore corrupted storage
   }
-  return createSampleProject();
+  return { project: createSampleProject(), fromLocalStorage: false };
 }
 
 export interface ClipboardData {
@@ -89,7 +89,14 @@ export interface ClipboardData {
 }
 
 export function useProjectStore() {
-  const [project, setProject] = useState<ProjectDocument>(loadInitialProject);
+  const initialStateRef = useRef<{ project: ProjectDocument; fromLocalStorage: boolean } | null>(
+    null,
+  );
+  if (!initialStateRef.current) {
+    initialStateRef.current = loadInitialProjectState();
+  }
+  const [project, setProject] = useState<ProjectDocument>(initialStateRef.current.project);
+  const hasInitialLocalWork = initialStateRef.current.fromLocalStorage;
   const [past, setPast] = useState<ProjectDocument[]>([]);
   const [future, setFuture] = useState<ProjectDocument[]>([]);
 
@@ -1179,19 +1186,32 @@ export function useProjectStore() {
     return JSON.stringify(project, null, 2);
   }, [project]);
 
+  const replaceProjectDocument = useCallback((nextDoc: ProjectDocument) => {
+    if (!nextDoc || !nextDoc.circuits || Object.keys(nextDoc.circuits).length === 0) {
+      throw new Error('無効なプロジェクトデータ形式です');
+    }
+    const defaults = createSampleProject().settings;
+    seqStatesRef.current = {};
+    setPast([]);
+    setFuture([]);
+    setManualSimRunningState(false);
+    setRuntimeInputs({});
+    setProject({
+      ...nextDoc,
+      settings: { ...defaults, ...nextDoc.settings },
+    });
+    setSelectedGateIds(new Set());
+    setSelectedWireIds(new Set());
+  }, []);
+
   const loadProjectJson = useCallback(
     (jsonStr: string) => {
       const parsed = JSON.parse(jsonStr) as ProjectDocument;
       if (!parsed || !parsed.circuits) throw new Error('無効なプロジェクトファイル形式です');
-      seqStatesRef.current = {};
-      setPast([]);
-      setFuture([]);
-      setProject(parsed);
-      setSelectedGateIds(new Set());
-      setSelectedWireIds(new Set());
+      replaceProjectDocument(parsed);
       showToast(`プロジェクト "${parsed.name}" を読み込みました`);
     },
-    [showToast],
+    [replaceProjectDocument, showToast],
   );
 
   /** Import another .sflogic.json (or legacy .lcirc.json) project or circuit file as reusable module(s) into current project! */
@@ -1587,6 +1607,7 @@ export function useProjectStore() {
 
   return {
     project,
+    hasInitialLocalWork,
     activeCircuit,
     snapshot,
     simActive,
@@ -1639,6 +1660,7 @@ export function useProjectStore() {
     interactGateClick,
     setButtonPressed,
     exportProjectJson,
+    replaceProjectDocument,
     loadProjectJson,
     importExternalModuleFile,
     importVerilogSource,

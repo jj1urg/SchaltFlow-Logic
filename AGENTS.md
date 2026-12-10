@@ -59,6 +59,7 @@ npm run build   # vp build（プロダクションビルド確認）
 ## 5. 設計上の重要原則
 
 - `src/core/` は **DOM 非依存の純粋な TypeScript** に保ちます（将来の Rust + WASM 置換を想定）。ブラウザ API や React への依存を持ち込まないでください。
+- テストコードを伴う機能追加・仕様変更・バグ修正は **TDD（① 先にテストを作成し失敗を確認 [Red] → ② 実装して合格を確認 [Green] → ③ リファクタリング＆再検証）** の順で進めてください。
 - 仕様変更やコンポーネント・UI 挙動の変更を行った場合は、実装とあわせて `docs/features.md` / `docs/architecture.md` / `CHANGELOG.md` を最新状態に保ってください。
 
 ---

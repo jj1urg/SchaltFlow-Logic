@@ -27,6 +27,7 @@ import {
 import { resolveOpenTabIds } from '../core/tabs';
 import { ProjectDocument, SubcircuitDisplayMode } from '../core/types';
 import { APP_VERSION } from '../core/version';
+import { CloudSyncToolbarControls, CloudSyncToolbarProps, HubBackButton } from './CloudSyncUi';
 import { OverbarText } from './OverbarText';
 
 interface TopBarProps {
@@ -67,6 +68,7 @@ interface TopBarProps {
   onOpenShortcuts: () => void;
   onOpenFeedback: () => void;
   onLoadSample: () => void;
+  cloudSync: CloudSyncToolbarProps;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -107,6 +109,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenShortcuts,
   onOpenFeedback,
   onLoadSample,
+  cloudSync,
 }) => {
   const openFileRef = useRef<HTMLInputElement>(null);
   const importModRef = useRef<HTMLInputElement>(null);
@@ -138,6 +141,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="topbar-row main-toolbar">
         {/* Brand + Project Name */}
         <div className="toolbar-group brand-group">
+          <HubBackButton />
           <div className="brand-logo" title={`SchaltFlow Logic ${APP_VERSION.full}`}>
             <Cpu size={18} className="accent-green" />
             <span className="brand-logo-text">
@@ -156,26 +160,32 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Simulation Mode & Clock Controls */}
         <div className="toolbar-group sim-group">
           <button
-            className={`pill-btn ${settings.simMode === 'realtime' ? 'active-green' : 'active-amber'}`}
+            className={`icon-btn ${settings.simMode === 'realtime' ? 'active-green' : 'active-amber'}`}
             onClick={onToggleSimMode}
-            title="リアルタイム実行モード / 編集・実行分離モードの切替"
+            data-tooltip={
+              settings.simMode === 'realtime'
+                ? '実行モード: リアルタイム（クリックで編集/実行分離へ切替）'
+                : '実行モード: 編集/実行分離（クリックでリアルタイムへ切替）'
+            }
+            aria-label={
+              settings.simMode === 'realtime' ? 'リアルタイム実行モード' : '編集/実行分離モード'
+            }
           >
-            <Zap size={14} />
-            <span>{settings.simMode === 'realtime' ? 'リアルタイム' : '編集/実行分離'}</span>
+            <Zap size={15} />
           </button>
 
           {settings.simMode === 'manual' && (
             <button
-              className={`pill-btn ${manualSimRunning ? 'active-green' : ''}`}
+              className={`icon-btn ${manualSimRunning ? 'active-green' : ''}`}
               onClick={onToggleManualRun}
-              title={
+              data-tooltip={
                 manualSimRunning
-                  ? '実行を停止して編集モードに戻る'
-                  : '回路をロック・事前コンパイルして高速実行を開始'
+                  ? '実行中（クリックで停止して編集に戻る）'
+                  : '実行開始（回路をロック・コンパイルして高速実行）'
               }
+              aria-label={manualSimRunning ? '実行を停止して編集に戻る' : '実行開始'}
             >
-              {manualSimRunning ? <Pause size={14} /> : <Play size={14} />}
-              <span>{manualSimRunning ? '実行中（編集に戻る）' : '実行開始'}</span>
+              {manualSimRunning ? <Pause size={15} /> : <Play size={15} />}
             </button>
           )}
 
@@ -184,14 +194,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             className={`icon-btn ${settings.clockRunning && simActive ? 'active-green' : ''}`}
             onClick={onToggleClock}
-            title="クロック自動発振 ON/OFF (Space)"
+            data-tooltip="クロック自動発振 ON/OFF (Space)"
+            aria-label="クロック自動発振 ON/OFF"
           >
             {settings.clockRunning ? <Pause size={15} /> : <Play size={15} />}
           </button>
-          <button className="icon-btn" onClick={onStepClock} title="クロック1ステップ反転 (S)">
+          <button
+            className="icon-btn"
+            onClick={onStepClock}
+            data-tooltip="クロック1ステップ反転 (S)"
+            aria-label="クロック1ステップ反転"
+          >
             <SkipForward size={15} />
           </button>
-          <label className="hz-control" title="クロック周波数 (0.1〜1000 Hz)">
+          <label className="hz-control" data-tooltip="クロック周波数 (0.1〜1000 Hz)">
             <input
               type="number"
               min={0.1}
@@ -205,34 +221,44 @@ export const TopBar: React.FC<TopBarProps> = ({
             />
             <span>Hz</span>
           </label>
-          <button className="icon-btn" onClick={onResetSeq} title="順序回路(FF/RAM)リセット">
-            <RotateCcw size={14} />
+          <button
+            className="icon-btn"
+            onClick={onResetSeq}
+            data-tooltip="順序回路 (FF/RAM) リセット"
+            aria-label="順序回路リセット"
+          >
+            <RotateCcw size={15} />
           </button>
         </div>
 
         {/* Routing & Module Peek Controls */}
         <div className="toolbar-group">
           <button
-            className={`pill-btn ${settings.routeMode === 'grid' ? 'active-blue' : 'active-purple'}`}
+            className={`icon-btn ${settings.routeMode === 'grid' ? 'active-blue' : 'active-purple'}`}
             onClick={onToggleRouteMode}
-            title="配線モード切替: グリッドフィット(重なり回避自動配線) / 自由配線 (G)"
+            data-tooltip={
+              settings.routeMode === 'grid'
+                ? '配線: グリッド自動配線（G で自由配線へ切替）'
+                : '配線: 自由配線（G でグリッド自動配線へ切替）'
+            }
+            aria-label={settings.routeMode === 'grid' ? 'グリッド配線' : '自由配線'}
           >
-            {settings.routeMode === 'grid' ? <Grid size={14} /> : <Spline size={14} />}
-            <span>{settings.routeMode === 'grid' ? 'グリッド配線' : '自由配線'}</span>
+            {settings.routeMode === 'grid' ? <Grid size={15} /> : <Spline size={15} />}
           </button>
 
-          <div className="select-pill" title="モジュール内部表示の一括切替">
+          <div className="select-pill" data-tooltip="モジュール内部表示の一括切替">
             <Eye size={13} />
             <select
               value={settings.globalSubcircuitDisplay}
               onChange={(e) =>
                 onChangeGlobalDisplay(e.target.value as 'instance' | SubcircuitDisplayMode)
               }
+              aria-label="モジュール内部表示の一括切替"
             >
-              <option value="instance">モジュール表示: 個別設定</option>
-              <option value="live">全て中身＋リアルタイム色</option>
-              <option value="preview">全て中身のみ(色なし)</option>
-              <option value="box">全てシンプル箱表示</option>
+              <option value="instance">モジュール: 個別</option>
+              <option value="live">全てライブ表示</option>
+              <option value="preview">全てプレビュー</option>
+              <option value="box">全て箱表示</option>
             </select>
           </div>
         </div>
@@ -243,7 +269,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="icon-btn"
             disabled={!canUndo}
             onClick={onUndo}
-            title="元に戻す (Ctrl+Z)"
+            data-tooltip="元に戻す (Ctrl+Z)"
+            aria-label="元に戻す"
           >
             <Undo2 size={15} />
           </button>
@@ -251,7 +278,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="icon-btn"
             disabled={!canRedo}
             onClick={onRedo}
-            title="やり直す (Ctrl+Y)"
+            data-tooltip="やり直す (Ctrl+Y)"
+            aria-label="やり直す"
           >
             <Redo2 size={15} />
           </button>
@@ -259,22 +287,26 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div className="divider" />
 
           <button
-            className="pill-btn"
+            className="icon-btn"
             onClick={() => openFileRef.current?.click()}
-            title="保存したプロジェクト(.sflogic.json / .lcirc.json)を開く"
+            data-tooltip="プロジェクトを開く (.sflogic.json / .lcirc.json)"
+            aria-label="プロジェクトを開く"
           >
-            <FolderOpen size={14} />
-            <span>プロジェクトを開く</span>
+            <FolderOpen size={15} />
           </button>
-          <button className="pill-btn" onClick={onSaveProject} title="プロジェクトをJSON保存">
-            <Save size={14} />
-            <span>プロジェクト保存</span>
+          <button
+            className="icon-btn"
+            onClick={onSaveProject}
+            data-tooltip="プロジェクトをJSON保存 (.sflogic.json)"
+            aria-label="プロジェクト保存"
+          >
+            <Save size={15} />
           </button>
 
           <div className="divider" />
 
           <button
-            className={`pill-btn ${editLocked ? 'btn-edit-locked' : ''}`}
+            className={`icon-btn ${editLocked ? 'btn-edit-locked' : ''}`}
             onClick={() => {
               if (editLocked) {
                 onNotifyEditLocked('外部モジュールを配置');
@@ -282,43 +314,56 @@ export const TopBar: React.FC<TopBarProps> = ({
               }
               importModRef.current?.click();
             }}
-            title={
+            data-tooltip={
               editLocked
-                ? '実行モード中は外部モジュールを配置できません（「編集に戻る」で編集再開）'
-                : '別ファイルを外部モジュールとして配置'
+                ? '実行モード中は外部モジュールを配置できません'
+                : '外部モジュール配置（別ファイルを配置）'
             }
+            aria-label="外部モジュール配置"
           >
-            <GitBranch size={14} />
-            <span>外部モジュール配置</span>
+            <GitBranch size={15} />
           </button>
           <button
-            className={`pill-btn ${editLocked ? 'btn-edit-locked' : ''}`}
+            className={`icon-btn ${editLocked ? 'btn-edit-locked' : ''}`}
             onClick={onOpenVerilogImport}
-            title={
+            data-tooltip={
               editLocked
-                ? '実行モード中は HDL を読み込めません（「編集に戻る」で編集再開）'
-                : 'Verilog / SystemVerilog インポート'
+                ? '実行モード中は HDL を読み込めません'
+                : 'HDL 読込 (Verilog / SystemVerilog インポート)'
             }
+            aria-label="HDL読込"
           >
-            <FileCode2 size={14} />
-            <span>HDL読込</span>
+            <FileCode2 size={15} />
           </button>
           <button
-            className="pill-btn"
+            className="icon-btn"
             disabled={!activeCircuit}
             onClick={onOpenNetlistExport}
-            title="ネットリスト出力 (Verilog / JSON / DOT)"
+            data-tooltip="ネットリスト出力 (Verilog / JSON / DOT)"
+            aria-label="ネットリスト出力"
           >
-            <Share2 size={14} />
-            <span>ネットリスト出力</span>
+            <Share2 size={15} />
           </button>
-          <button className="icon-btn" onClick={onLoadSample} title="サンプルプロジェクトを復元">
+          <div className="divider" />
+
+          <CloudSyncToolbarControls {...cloudSync} />
+
+          <div className="divider" />
+
+          <button
+            className="icon-btn"
+            onClick={onLoadSample}
+            data-tooltip="サンプルプロジェクトを復元"
+            data-tooltip-align="right"
+            aria-label="サンプルプロジェクトを復元"
+          >
             <Sparkles size={15} />
           </button>
           <button
             className="icon-btn"
             onClick={onOpenFeedback}
-            title="フィードバック・不具合報告 (GitHub Issue)"
+            data-tooltip="フィードバック・不具合報告 (GitHub Issue)"
+            data-tooltip-align="right"
             aria-label="フィードバック・不具合報告 (GitHub Issue)"
           >
             <MessageSquarePlus size={15} />
@@ -326,7 +371,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             className="icon-btn"
             onClick={onOpenShortcuts}
-            title="操作ガイド・ショートカット一覧 (?)"
+            data-tooltip="操作ガイド・ショートカット一覧 (?)"
+            data-tooltip-align="right"
+            aria-label="操作ガイド・ショートカット一覧"
           >
             <HelpCircle size={15} />
           </button>

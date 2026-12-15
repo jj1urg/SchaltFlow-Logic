@@ -6,6 +6,20 @@
 
 ---
 
+## 2026-12-15 — v0.29-r0.0 HDL 論理合成器による専用 ROM / RAM 素子ブロック自動推論対応
+
+### 実施内容
+
+- **専用 `ROM` 素子の自動推論 (`case` 定数 LUT & 初期値付き読出専用配列)** (`src/core/hdl.ts`, `tests/hdl_memory_inference.test.ts`, `docs/features.md`):
+  - `always_comb` / `always @(*)` 内の定数ルックアップテーブル `case (addr)`（アドレス 2〜8bit・データ 2〜16bit、全分岐＋`default` 定数）から、HEX 編集可能な専用 `ROM` 素子を自動推論するようにしました（1bit デコーダや信号選択 MUX、未定義 `X` フォールバックは従来通り維持）。
+  - `initial` ブロック（`for` ループ展開対応）や SystemVerilog 配列リテラル `'{...}` で初期化した読出専用 1 次元配列（`rom[addr]`）からの `ROM` 推論と、`oe` トライステート直結にも対応しました。
+- **専用 `RAM` 素子の自動推論（非同期読出・同期読出 BRAM・`initial` 初期値・`oe` 直結）** (`src/core/hdl.ts`, `tests/hdl_memory_inference.test.ts`):
+  - 変数インデックスで読み書きする 1 次元アンパック配列（`reg [D-1:0] mem [0:N-1]` / `logic [D-1:0] mem [N]`、最大 256×16bit）を専用 `RAM` 素子へ自動推論するようにしました。
+  - `always_ff` 内の同期書込＋同期読出（`RAM`＋出力 `REGISTER`）、`assign dout = oe ? mem[addr] : N'bz` の `oe` 直結、書込／読出アドレス分離時の警告付き単一ポート切替、および Verilog エクスポート ↔ インポートの 1:1 ラウンドトリップに対応しました。
+  - 定数添字／`for` ループ展開のシフトレジスタ配列は従来通り `REGISTER` 群として合成されるよう保護しています。
+- **16 進定数パーサのバグ修正** (`src/core/hdl.ts`):
+  - `parseConstInt` で `0x` プレフィックス内の `x` を不定値 `X` と誤判定していた不具合を修正し、16 進リテラル（`8'hAA` 等）を正しく整数評価できるようにしました。
+
 ## 2026-12-11 — v0.28-r1.0 クラウド同期動線の改善（自動モーダル廃止・未連携バッジ）およびタッチ端末向け Portal ポップオーバー対応
 
 ### 実施内容

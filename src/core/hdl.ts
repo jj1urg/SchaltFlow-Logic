@@ -332,6 +332,21 @@ interface ParsedLatch {
   dExpr: string;
 }
 
+interface ParsedMemory {
+  kind: 'RAM' | 'ROM';
+  name: string;
+  addrBits: number;
+  dataBits: number;
+  memoryData: number[];
+  addrExpr: string;
+  outNet?: string;
+  oeExpr?: string;
+  clkNet?: string;
+  clkNegEdge?: boolean;
+  weExpr?: string;
+  dinExpr?: string;
+}
+
 interface ParsedModule {
   name: string;
   params: Map<string, number>;
@@ -341,6 +356,7 @@ interface ParsedModule {
   assigns: ParsedAssign[];
   ffs: ParsedFF[];
   latches: ParsedLatch[];
+  memories: ParsedMemory[];
   primitives: { kind: GateType; instName: string; outNet: string; inNets: string[] }[];
   instances: ParsedInst[];
 }
@@ -839,8 +855,13 @@ interface ArrayDeclInfo {
   signed: boolean;
 }
 
-/** Statically unroll simple compile-time `for` loops inside always_ff / always_comb blocks */
-function unrollForLoops(code: string, params: Map<string, number>, depth = 0): string {
+/** Statically unroll simple compile-time `for` loops inside always_ff / always_comb / initial blocks */
+function unrollForLoops(
+  code: string,
+  params: Map<string, number>,
+  depth = 0,
+  maxIters = 64,
+): string {
   if (depth > 8 || !/\bfor\s*\(/.test(code)) return code;
   const re = /\bfor\s*\(/g;
   let out = '';
@@ -926,11 +947,11 @@ function unrollForLoops(code: string, params: Map<string, number>, depth = 0): s
     let unrolled = '';
     let cur = initVal;
     let iters = 0;
-    while (evalCond(cur) && iters < 64) {
+    while (evalCond(cur) && iters < maxIters) {
       const localParams = new Map(params);
       localParams.set(varName, cur);
       const substituted = bodyBlk.inner.replace(varRe, String(cur));
-      unrolled += `${unrollForLoops(substituted, localParams, depth + 1)}\n`;
+      unrolled += `${unrollForLoops(substituted, localParams, depth + 1, maxIters)}\n`;
       cur += stepDelta;
       iters++;
     }
@@ -1492,6 +1513,192 @@ function extractAndSynthesizeAlwaysBlocks(
   return rest;
 }
 
+/** Parse a compile-time constant integer for ROM/RAM memory initialization (also handles '0 and '1) */
+function parseConstMemValue(
+  exprRaw: string,
+  bitWidth: number,
+  params: Map<string, number>,
+): number | null {
+  const expr = stripOuterParens(exprRaw);
+  const lit = parseVerilogLiteral(expr);
+  if (lit?.fillChar === '0') return 0;
+  if (lit?.fillChar === '1') return (1 << bitWidth) - 1;
+  const v = parseConstInt(expr, params);
+  if (v === null) return null;
+  const mask = (1 << bitWidth) - 1;
+  return v & mask;
+}
+
+interface ExtractedMemWrite {
+  memName: string;
+  waddrExpr: string;
+  dinExpr: string;
+  weExpr: string;
+}
+
+/**
+ * Recursively scan a clocked procedural block for variable-indexed writes to inferred
+ * memory arrays (e.g. `if (we) mem[addr] <= din;`), extracting them into RAM write descriptors
+ * while leaving all non-memory statements (such as synchronous reads `dout <= mem[addr];`) intact.
+ */
+function extractMemWritesFromCode(
+  src: string,
+  memNames: Set<string>,
+  params: Map<string, number>,
+  guards: string[],
+  outWrites: ExtractedMemWrite[],
+): string {
+  let idx = 0;
+  const len = src.length;
+  let kept = '';
+
+  const skipWs = () => {
+    while (idx < len && /\s/.test(src[idx])) idx++;
+  };
+
+  while (idx < len) {
+    skipWs();
+    if (idx >= len) break;
+
+    // Nested `begin ... end`
+    if (/^begin\b/.test(src.slice(idx))) {
+      const blk = extractProceduralBody(src, idx);
+      if (!blk) break;
+      const innerKept = extractMemWritesFromCode(blk.inner, memNames, params, guards, outWrites);
+      if (innerKept.trim()) kept += `begin\n${innerKept}\nend\n`;
+      idx = blk.end;
+      continue;
+    }
+
+    // `if (cond) thenStmt [else elseStmt]`
+    const ifM = src.slice(idx).match(/^(?:unique\s+|priority\s+)?if\s*\(/);
+    if (ifM) {
+      const condStart = idx + ifM[0].length;
+      let d = 1;
+      let k = condStart;
+      while (k < len && d > 0) {
+        if (src[k] === '(') d++;
+        else if (src[k] === ')') d--;
+        k++;
+      }
+      const condExpr = src.slice(condStart, k - 1).trim();
+      const thenBlk = extractProceduralBody(src, k);
+      if (!thenBlk) {
+        kept += src.slice(idx);
+        break;
+      }
+      let nextIdx = thenBlk.end;
+      const thenKept = extractMemWritesFromCode(
+        thenBlk.inner,
+        memNames,
+        params,
+        [...guards, condExpr],
+        outWrites,
+      );
+
+      let elseKept = '';
+      const elseM = src.slice(nextIdx).match(/^\s*else\b/);
+      if (elseM) {
+        const elseBlk = extractProceduralBody(src, nextIdx + elseM[0].length);
+        if (elseBlk) {
+          elseKept = extractMemWritesFromCode(
+            elseBlk.inner,
+            memNames,
+            params,
+            [...guards, `!(${condExpr})`],
+            outWrites,
+          );
+          nextIdx = elseBlk.end;
+        }
+      }
+
+      if (thenKept.trim() && elseKept.trim()) {
+        kept += `if (${condExpr}) begin\n${thenKept}\nend else begin\n${elseKept}\nend\n`;
+      } else if (thenKept.trim()) {
+        kept += `if (${condExpr}) begin\n${thenKept}\nend\n`;
+      } else if (elseKept.trim()) {
+        kept += `if (!(${condExpr})) begin\n${elseKept}\nend\n`;
+      }
+      idx = nextIdx;
+      continue;
+    }
+
+    // `case ... endcase` — preserve verbatim
+    if (/^(?:unique\s+|priority\s+)?case[xz]?\b/.test(src.slice(idx))) {
+      const endCaseIdx = src.indexOf('endcase', idx);
+      if (endCaseIdx === -1) {
+        kept += src.slice(idx);
+        break;
+      }
+      kept += `${src.slice(idx, endCaseIdx + 7)}\n`;
+      idx = endCaseIdx + 7;
+      continue;
+    }
+
+    // Single statement ending at `;`
+    const semi = src.indexOf(';', idx);
+    if (semi === -1) {
+      kept += src.slice(idx);
+      break;
+    }
+    const stmt = src.slice(idx, semi).trim();
+    idx = semi + 1;
+    if (!stmt) continue;
+
+    const assignM = stmt.match(/^(\w+)\s*\[([^\]]+)\]\s*(?:<=|=(?!=))\s*([\s\S]+)$/);
+    if (assignM && memNames.has(assignM[1])) {
+      const memName = assignM[1];
+      const waddrExpr = assignM[2].trim();
+      const dinExpr = assignM[3].trim();
+      if (evalParamExpr(waddrExpr, params) === null) {
+        outWrites.push({
+          memName,
+          waddrExpr,
+          dinExpr,
+          weExpr: guards.length > 0 ? guards.map((g) => `(${g})`).join(' && ') : "1'b1",
+        });
+        continue;
+      }
+    }
+    kept += `${stmt};\n`;
+  }
+
+  return kept;
+}
+
+/**
+ * Extract initial memory array contents from `initial` blocks before `stripNonSynthesizable` removes them.
+ */
+function extractInitialMemoryContents(
+  rawBody: string,
+  candidates: Map<string, { elemWidth: number; size: number }>,
+  params: Map<string, number>,
+  memInitMap: Map<string, number[]>,
+): void {
+  if (candidates.size === 0) return;
+  const re = /\binitial\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawBody)) !== null) {
+    const blk = extractProceduralBody(rawBody, m.index + m[0].length);
+    if (!blk) continue;
+    re.lastIndex = blk.end;
+    const expanded = unrollForLoops(blk.inner, params, 0, 256);
+    const assignRe = /\b(\w+)\s*\[([^\]]+)\]\s*(?:<=|=(?!=))\s*([^;]+);/g;
+    let am: RegExpExecArray | null;
+    while ((am = assignRe.exec(expanded)) !== null) {
+      const memName = am[1];
+      const info = candidates.get(memName);
+      if (!info) continue;
+      const addr = evalParamExpr(am[2], params);
+      const val = parseConstMemValue(am[3], info.elemWidth, params);
+      if (addr !== null && addr >= 0 && addr < info.size && val !== null) {
+        const arr = memInitMap.get(memName);
+        if (arr) arr[addr] = val;
+      }
+    }
+  }
+}
+
 function parseModules(source: string, warnings: string[]): ParsedModule[] {
   const clean = stripCommentsAndDirectives(source);
   const modules: ParsedModule[] = [];
@@ -1564,49 +1771,341 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
     }
 
     // 1. Strip non-synthesizable statements (assert, initial, final, task, function, $display, etc.)
-    const synthBody = stripNonSynthesizable(rawBody);
+    let synthBody = stripNonSynthesizable(rawBody);
 
-    // 1b. Pre-scan wire/logic/reg declarations (including 1D/2D unpacked arrays & `signed` flags) BEFORE always unrolling!
+    // 1b. Pre-scan wire/logic/reg declarations (including 1D/2D unpacked arrays, SV `[N]` dims, inline `'{...}` init, & `signed` flags)
     const preDeclRe =
       /\b(?:wire|logic|reg|bit)\s+(?:(signed|unsigned)\s+)?(\[[^\]]+\]\s*)?([^;]+);/g;
+    const candidateMems = new Map<
+      string,
+      { elemWidth: number; size: number; addrBits: number; signed: boolean }
+    >();
+    const memInitMap = new Map<string, number[]>();
+    const allScannedArrays = new Map<string, ArrayDeclInfo>();
+    const inlineInitDeclRanges: { start: number; end: number; memName: string }[] = [];
+
     let pd: RegExpExecArray | null;
     while ((pd = preDeclRe.exec(synthBody)) !== null) {
       const isSigned = pd[1] === 'signed';
       const elemWidth = parseWidthSpec(pd[2]?.trim(), params);
       for (const item of splitTopLevel(pd[3], ',')) {
         const tr = item.trim();
-        if (!tr || findTopLevelAssignEq(tr) !== -1) continue;
-        const arrM = tr.match(/^(\w+)\s*((?:\[[^\]]+\]\s*)+)$/);
+        if (!tr) continue;
+
+        // Check unpacked array with optional SV `'{ ... }` initializer: `lut [0:3] = '{8'hA1, ...}`
+        const eqIdx = findTopLevelAssignEq(tr);
+        const declPart = eqIdx !== -1 ? tr.slice(0, eqIdx).trim() : tr;
+        const initPart = eqIdx !== -1 ? tr.slice(eqIdx + 1).trim() : '';
+
+        const arrM = declPart.match(/^(\w+)\s*((?:\[[^\]]+\]\s*)+)$/);
         if (arrM) {
           const arrName = arrM[1];
-          const dimMatches = [...arrM[2].matchAll(/\[\s*([^:\]]+)\s*:\s*([^\]]+)\s*\]/g)];
+          const dimTokens = [...arrM[2].matchAll(/\[\s*([^\]]+)\s*\]/g)];
           const dims: [number, number][] = [];
-          for (const dm of dimMatches) {
-            const a = evalParamExpr(dm[1], params);
-            const b = evalParamExpr(dm[2], params);
-            if (a !== null && b !== null) dims.push([Math.min(a, b), Math.max(a, b)]);
+          for (const dt of dimTokens) {
+            const inner = dt[1].trim();
+            const colonIdx = inner.indexOf(':');
+            if (colonIdx !== -1) {
+              const a = evalParamExpr(inner.slice(0, colonIdx), params);
+              const b = evalParamExpr(inner.slice(colonIdx + 1), params);
+              if (a !== null && b !== null) dims.push([Math.min(a, b), Math.max(a, b)]);
+            } else {
+              // SystemVerilog size-only unpacked dimension `[N]` -> `[0:N-1]`
+              const n = evalParamExpr(inner, params);
+              if (n !== null && n >= 1) dims.push([0, n - 1]);
+            }
           }
           if (dims.length >= 1 && dims.length <= 2) {
-            arrayDecls.set(arrName, { elemWidth, dims, signed: isSigned });
-            if (dims.length === 1) {
-              for (let i = dims[0][0]; i <= dims[0][1] && i - dims[0][0] < 64; i++) {
-                const flat = `${arrName}__${i}`;
-                wires.set(flat, elemWidth);
-                if (isSigned) signedNets.add(flat);
-              }
-            } else {
-              for (let i = dims[0][0]; i <= dims[0][1] && i - dims[0][0] < 32; i++) {
-                for (let j = dims[1][0]; j <= dims[1][1] && j - dims[1][0] < 32; j++) {
-                  const flat = `${arrName}__${i}__${j}`;
-                  wires.set(flat, elemWidth);
-                  if (isSigned) signedNets.add(flat);
+            allScannedArrays.set(arrName, { elemWidth, dims, signed: isSigned });
+            if (dims.length === 1 && dims[0][0] === 0) {
+              const size = dims[0][1] + 1;
+              if (size >= 2 && size <= 256 && elemWidth >= 1 && elemWidth <= 16) {
+                const addrBits = Math.max(1, Math.ceil(Math.log2(size)));
+                candidateMems.set(arrName, { elemWidth, size, addrBits, signed: isSigned });
+                const dataArr = Array.from({ length: 1 << addrBits }, () => 0);
+                // Parse inline SystemVerilog array literal `'{ v0, v1, ... }`
+                if (initPart) {
+                  const litM = initPart.match(/^'\{([\s\S]*)\}$/);
+                  if (litM) {
+                    const elems = splitTopLevel(litM[1], ',');
+                    elems.forEach((el, idx) => {
+                      if (idx >= size) return;
+                      const val = parseConstMemValue(el.trim(), elemWidth, params);
+                      if (val !== null) dataArr[idx] = val;
+                    });
+                    inlineInitDeclRanges.push({
+                      start: pd.index,
+                      end: pd.index + pd[0].length,
+                      memName: arrName,
+                    });
+                  }
                 }
+                memInitMap.set(arrName, dataArr);
               }
             }
           }
-        } else if (/^\w+$/.test(tr)) {
+        } else if (eqIdx === -1 && /^\w+$/.test(tr)) {
           wires.set(tr, elemWidth);
           if (isSigned) signedNets.add(tr);
+        }
+      }
+    }
+
+    // 1c. Determine which 1D candidate arrays use runtime (non-constant) indexing -> infer native RAM / ROM gates!
+    const inferredMemNames = new Set<string>();
+    if (candidateMems.size > 0) {
+      // Unroll compile-time `for` loops temporarily so constant-indexed shift registers / FIR pipes
+      // (like `pipe[i] <= pipe[i-1]`) are NOT misclassified as dynamic RAMs.
+      const unrolledPreview = unrollForLoops(synthBody, params);
+      for (const memName of candidateMems.keys()) {
+        // Strip the declaration itself before scanning for runtime accesses
+        const accessRe = new RegExp(`\\b${memName}\\s*\\[([^\\[\\]:]+)\\]`, 'g');
+        let am: RegExpExecArray | null;
+        while ((am = accessRe.exec(unrolledPreview)) !== null) {
+          const idxExpr = am[1].trim();
+          if (evalParamExpr(idxExpr, params) === null) {
+            inferredMemNames.add(memName);
+            break;
+          }
+        }
+      }
+    }
+
+    // Populate scalar flattening ONLY for non-memory arrays (preserving shift-reg / CIC / 2D array synthesis)
+    for (const [arrName, info] of allScannedArrays.entries()) {
+      if (inferredMemNames.has(arrName)) continue;
+      arrayDecls.set(arrName, info);
+      if (info.dims.length === 1) {
+        for (let i = info.dims[0][0]; i <= info.dims[0][1] && i - info.dims[0][0] < 64; i++) {
+          const flat = `${arrName}__${i}`;
+          wires.set(flat, info.elemWidth);
+          if (info.signed) signedNets.add(flat);
+        }
+      } else {
+        for (let i = info.dims[0][0]; i <= info.dims[0][1] && i - info.dims[0][0] < 32; i++) {
+          for (let j = info.dims[1][0]; j <= info.dims[1][1] && j - info.dims[1][0] < 32; j++) {
+            const flat = `${arrName}__${i}__${j}`;
+            wires.set(flat, info.elemWidth);
+            if (info.signed) signedNets.add(flat);
+          }
+        }
+      }
+    }
+
+    const memories: ParsedMemory[] = [];
+    if (inferredMemNames.size > 0) {
+      // Remove inline `'{...}` array initializer declarations from synthBody so they aren't re-parsed as `assign`
+      for (let ri = inlineInitDeclRanges.length - 1; ri >= 0; ri--) {
+        const rng = inlineInitDeclRanges[ri];
+        if (inferredMemNames.has(rng.memName)) {
+          synthBody = synthBody.slice(0, rng.start) + ' ' + synthBody.slice(rng.end);
+        }
+      }
+
+      // Extract initial contents from `initial` blocks in rawBody
+      const inferredCandidates = new Map<string, { elemWidth: number; size: number }>();
+      for (const nm of inferredMemNames) {
+        const c = candidateMems.get(nm)!;
+        inferredCandidates.set(nm, { elemWidth: c.elemWidth, size: c.size });
+      }
+      extractInitialMemoryContents(rawBody, inferredCandidates, params, memInitMap);
+
+      // Extract synchronous RAM writes from clocked always_ff / always @(posedge/negedge ...) blocks
+      const writesByMem = new Map<
+        string,
+        { clkNet: string; clkNegEdge: boolean; write: ExtractedMemWrite }[]
+      >();
+      {
+        const alwaysRe = /\b(always_ff|always)\b/g;
+        let rebuilt = '';
+        let last = 0;
+        let am: RegExpExecArray | null;
+        while ((am = alwaysRe.exec(synthBody)) !== null) {
+          if (am.index < last) continue;
+          let cursor = am.index + am[0].length;
+          while (cursor < synthBody.length && /\s/.test(synthBody[cursor])) cursor++;
+          let sens = '';
+          if (synthBody[cursor] === '@') {
+            cursor++;
+            while (cursor < synthBody.length && /\s/.test(synthBody[cursor])) cursor++;
+            if (synthBody[cursor] === '*') {
+              sens = '*';
+              cursor++;
+            } else if (synthBody[cursor] === '(') {
+              let d = 1;
+              const sStart = cursor + 1;
+              cursor++;
+              while (cursor < synthBody.length && d > 0) {
+                if (synthBody[cursor] === '(') d++;
+                else if (synthBody[cursor] === ')') d--;
+                cursor++;
+              }
+              sens = synthBody.slice(sStart, cursor - 1).trim();
+            }
+          }
+          const isClocked = am[1] === 'always_ff' || /\b(?:posedge|negedge)\b/.test(sens);
+          if (!isClocked) continue;
+          const blk = extractProceduralBody(synthBody, cursor);
+          if (!blk) continue;
+
+          const edgeM = sens.match(/\b(posedge|negedge)\s+(\w+)/);
+          if (!edgeM) continue;
+          const clkNegEdge = edgeM[1] === 'negedge';
+          const clkNet = edgeM[2];
+
+          const blockWrites: ExtractedMemWrite[] = [];
+          const remaining = extractMemWritesFromCode(
+            blk.inner,
+            inferredMemNames,
+            params,
+            [],
+            blockWrites,
+          );
+          if (blockWrites.length > 0) {
+            rebuilt += synthBody.slice(last, am.index);
+            for (const w of blockWrites) {
+              const list = writesByMem.get(w.memName) ?? [];
+              list.push({ clkNet, clkNegEdge, write: w });
+              writesByMem.set(w.memName, list);
+            }
+            if (remaining.trim()) {
+              rebuilt += `${synthBody.slice(am.index, cursor)} begin\n${remaining}\nend\n`;
+            }
+            last = blk.end;
+            alwaysRe.lastIndex = last;
+          }
+        }
+        rebuilt += synthBody.slice(last);
+        synthBody = rebuilt;
+      }
+
+      // Rewrite runtime reads `mem[raddr]` and register ParsedMemory descriptors (RAM or ROM)
+      for (const memName of inferredMemNames) {
+        const info = candidateMems.get(memName)!;
+        const initData =
+          memInitMap.get(memName) ?? Array.from({ length: 1 << info.addrBits }, () => 0);
+        const writes = writesByMem.get(memName) ?? [];
+
+        // Strip array declaration itself so only real accesses remain when matching reads
+        synthBody = synthBody.replace(
+          new RegExp(
+            `\\b(?:wire|logic|reg|bit)\\s+(?:(?:signed|unsigned)\\s+)?(?:\\[[^\\]]+\\]\\s*)?${memName}\\s*\\[[^\\]]+\\]\\s*;`,
+            'g',
+          ),
+          ' ',
+        );
+
+        const readRe = new RegExp(`\\b${memName}\\s*\\[([^\\[\\]:]+)\\]`, 'g');
+        const readAddrs: string[] = [];
+        let rm: RegExpExecArray | null;
+        while ((rm = readRe.exec(synthBody)) !== null) {
+          const raddr = rm[1].trim();
+          if (evalParamExpr(raddr, params) === null) readAddrs.push(raddr);
+        }
+
+        // Check direct tri-state OE idiom: `assign dout = oe ? mem[raddr] : N'bz;`
+        let directOutNet: string | undefined;
+        let directOeExpr: string | undefined;
+        let directRaddr: string | undefined;
+        if (readAddrs.length === 1) {
+          const triRe = new RegExp(
+            `\\bassign\\s+(\\w+)\\s*=\\s*([^?;]+?)\\?\\s*${memName}\\s*\\[([^\\[\\]:]+)\\]\\s*:\\s*(?:(?:\\d+)?'s?bz+|'z)\\s*;`,
+            'i',
+          );
+          const tm = synthBody.match(triRe);
+          if (tm) {
+            directOutNet = tm[1].trim();
+            directOeExpr = tm[2].trim();
+            directRaddr = tm[3].trim();
+            synthBody = synthBody.replace(triRe, ' ');
+          }
+        }
+
+        if (writes.length === 0) {
+          // Read-only memory -> infer ROM gate(s)
+          if (directOutNet && directRaddr) {
+            memories.push({
+              kind: 'ROM',
+              name: memName,
+              addrBits: info.addrBits,
+              dataBits: info.elemWidth,
+              memoryData: initData,
+              addrExpr: directRaddr,
+              outNet: directOutNet,
+              oeExpr: directOeExpr,
+            });
+          } else {
+            const uniqueAddrs = Array.from(new Set(readAddrs));
+            uniqueAddrs.forEach((raddr, idx) => {
+              const outNet =
+                uniqueAddrs.length === 1 ? `__rom_${memName}_dout` : `__rom_${memName}_dout_${idx}`;
+              wires.set(outNet, info.elemWidth);
+              if (info.signed) signedNets.add(outNet);
+              const escAddr = raddr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              synthBody = synthBody.replace(
+                new RegExp(`\\b${memName}\\s*\\[\\s*${escAddr}\\s*\\]`, 'g'),
+                outNet,
+              );
+              memories.push({
+                kind: 'ROM',
+                name: uniqueAddrs.length === 1 ? memName : `${memName}_${idx}`,
+                addrBits: info.addrBits,
+                dataBits: info.elemWidth,
+                memoryData: [...initData],
+                addrExpr: raddr,
+                outNet,
+              });
+            });
+          }
+        } else {
+          // Writable memory -> infer RAM gate
+          const primaryWrite = writes[0];
+          const waddr = primaryWrite.write.waddrExpr;
+          const weExpr = primaryWrite.write.weExpr;
+          const dinExpr = primaryWrite.write.dinExpr;
+
+          let finalAddrExpr = waddr;
+          let outNet: string | undefined = directOutNet;
+          const uniqueReadAddrs = directRaddr ? [directRaddr] : Array.from(new Set(readAddrs));
+
+          if (uniqueReadAddrs.length > 0) {
+            const raddr = uniqueReadAddrs[0];
+            if (raddr !== waddr) {
+              finalAddrExpr = `(${weExpr}) ? (${waddr}) : (${raddr})`;
+              warnings.push(
+                `[${modName}] メモリ "${memName}" の書込アドレス (${waddr}) と読出アドレス (${raddr}) が異なるため、単一ポート RAM として書込イネーブル (${weExpr}) でアドレスを切替合成しました。`,
+              );
+            }
+            if (uniqueReadAddrs.length > 1) {
+              warnings.push(
+                `[${modName}] メモリ "${memName}" に複数の読出アドレスが検出されました。単一ポート RAM として先頭の読出アドレス (${raddr}) を使用しています。`,
+              );
+            }
+            if (!directOutNet) {
+              outNet = `__ram_${memName}_dout`;
+              wires.set(outNet, info.elemWidth);
+              if (info.signed) signedNets.add(outNet);
+              synthBody = synthBody.replace(
+                new RegExp(`\\b${memName}\\s*\\[[^\\[\\]:]+\\]`, 'g'),
+                outNet,
+              );
+            }
+          }
+
+          memories.push({
+            kind: 'RAM',
+            name: memName,
+            addrBits: info.addrBits,
+            dataBits: info.elemWidth,
+            memoryData: initData,
+            addrExpr: finalAddrExpr,
+            outNet,
+            oeExpr: directOeExpr,
+            clkNet: primaryWrite.clkNet,
+            clkNegEdge: primaryWrite.clkNegEdge,
+            weExpr,
+            dinExpr,
+          });
         }
       }
     }
@@ -1760,6 +2259,7 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
       assigns,
       ffs,
       latches,
+      memories,
       primitives,
       instances,
     });
@@ -1889,15 +2389,19 @@ function parseConstInt(exprRaw: string, params: Map<string, number>): number | n
   const expr = stripOuterParens(exprRaw);
   const lit = parseVerilogLiteral(expr);
   if (lit && !lit.fillChar) {
-    if (/[xz]/i.test(lit.value)) return null;
     if (lit.value.startsWith('0b')) {
-      const n = parseInt(lit.value.slice(2), 2);
+      const digits = lit.value.slice(2);
+      if (/[xz]/i.test(digits)) return null;
+      const n = parseInt(digits, 2);
       return Number.isFinite(n) && n >= 0 ? n : null;
     }
     if (lit.value.startsWith('0x')) {
-      const n = parseInt(lit.value.slice(2), 16);
+      const digits = lit.value.slice(2);
+      if (/[xz]/i.test(digits)) return null;
+      const n = parseInt(digits, 16);
       return Number.isFinite(n) && n >= 0 ? n : null;
     }
+    if (/[xz]/i.test(lit.value)) return null;
     const n = parseInt(lit.value, 10);
     return Number.isFinite(n) && n >= 0 ? n : null;
   }
@@ -2138,6 +2642,7 @@ function synthesizeSlice(baseNet: string, hi: number, lo: number, ctx: SynthCont
 function parseSelectorEqCondition(
   condRaw: string,
   params: Map<string, number>,
+  maxKey = 15,
 ): { selExpr: string; keys: number[] } | null {
   const cond = stripOuterParens(condRaw);
   // Split top-level `||`
@@ -2174,12 +2679,120 @@ function parseSelectorEqCondition(
     } else {
       return null;
     }
-    if (keyVal < 0 || keyVal > 15) return null;
+    if (keyVal < 0 || keyVal > maxKey) return null;
     if (commonSel === null) commonSel = selPart;
     else if (commonSel !== selPart) return null;
     keys.push(keyVal);
   }
   return commonSel && keys.length > 0 ? { selExpr: commonSel, keys } : null;
+}
+
+/**
+ * Detect chained equality ternary / `case (addr)` constant lookup tables (2..8-bit addr, 2..16-bit data)
+ * and synthesize a SINGLE native `ROM` component with editable HEX memoryData!
+ * Leaves 1-bit decoders, signal-valued MUXes, and incomplete X-fallback cases for `tryBuildMultiMux`.
+ */
+function tryBuildConstantRom(expr: string, ctx: SynthContext, bitWidth: number): string | null {
+  if (bitWidth < 2 || bitWidth > 16) return null;
+
+  let cur = expr;
+  let selExpr: string | null = null;
+  const branchMap = new Map<number, number>();
+  let levels = 0;
+
+  while (true) {
+    const trimmed = stripOuterParens(cur);
+    const tern = findTopLevelTernary(trimmed);
+    if (!tern) break;
+    const condStr = trimmed.slice(0, tern.qIdx).trim();
+    const trueStr = stripOuterParens(trimmed.slice(tern.qIdx + 1, tern.cIdx));
+    const falseStr = trimmed.slice(tern.cIdx + 1).trim();
+
+    const parsed = parseSelectorEqCondition(condStr, ctx.params, 255);
+    if (!parsed) return null;
+    if (selExpr === null) selExpr = parsed.selExpr;
+    else if (selExpr !== parsed.selExpr) return null;
+
+    const constVal = parseConstMemValue(trueStr, bitWidth, ctx.params);
+    if (constVal === null) return null;
+
+    for (const k of parsed.keys) {
+      if (!branchMap.has(k)) branchMap.set(k, constVal);
+    }
+    levels++;
+    cur = falseStr;
+  }
+
+  if (!selExpr || levels < 2 || branchMap.size < 2) return null;
+
+  const maxKey = Math.max(...branchMap.keys());
+  const fallbackExpr = stripOuterParens(cur);
+  const isUndefFallback =
+    fallbackExpr === '__case_undef__' ||
+    /^'x$/i.test(fallbackExpr) ||
+    /^(?:\d+)?'s?b[x_]+$/i.test(fallbackExpr);
+
+  const inferredSelW = inferExprWidth(
+    selExpr,
+    ctx.netWidths,
+    Math.max(2, Math.ceil(Math.log2(maxKey + 1))),
+    ctx.params,
+  );
+  if (inferredSelW < 2 || inferredSelW > 8) return null;
+
+  const addrBits = inferredSelW;
+  const maxSlots = 1 << addrBits;
+  if (maxKey >= maxSlots) return null;
+
+  let allCovered = true;
+  for (let i = 0; i < maxSlots; i++) {
+    if (!branchMap.has(i)) {
+      allCovered = false;
+      break;
+    }
+  }
+
+  let defaultVal = 0;
+  if (!allCovered) {
+    if (isUndefFallback) return null; // Preserve X output on uncovered slots via MUX
+    const parsedDef = parseConstMemValue(fallbackExpr, bitWidth, ctx.params);
+    if (parsedDef === null) return null;
+    defaultVal = parsedDef;
+  }
+
+  const memoryData: number[] = Array.from({ length: maxSlots }, () => 0);
+  const distinct = new Set<number>();
+  for (let i = 0; i < maxSlots; i++) {
+    const v = branchMap.get(i) ?? defaultVal;
+    memoryData[i] = v;
+    distinct.add(v);
+  }
+  // Avoid emitting a ROM when every address maps to the exact same constant
+  if (distinct.size < 2) return null;
+
+  const selRaw = buildExprGate(selExpr, ctx, addrBits);
+  const selCurW = ctx.netWidths.get(selRaw) ?? addrBits;
+  const selNet = selCurW < addrBits ? zeroExtendNet(selRaw, selCurW, addrBits, ctx) : selRaw;
+
+  const gid = uid('rom');
+  ctx.gates.push({
+    id: gid,
+    type: 'ROM',
+    x: 0,
+    y: 0,
+    rotation: 0,
+    label: `ROM ${maxSlots}x${bitWidth}`,
+    props: {
+      addrBits,
+      dataBits: bitWidth,
+      memoryData,
+    },
+  });
+  addNetSink(ctx.netPinMap, selNet, { gateId: gid, pinId: 'addr' });
+  const outNet = `__rom_${gid}`;
+  addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 'dout' });
+  ctx.netWidths.set(outNet, bitWidth);
+  return outNet;
 }
 
 /**
@@ -2529,7 +3142,11 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
     }
   }
 
-  // 1a. Multi-input MUX detection (chained `(sel == k) ? ...` or synthesized `case`)
+  // 1a. Constant LUT ROM inference (`case (addr)` with compile-time constant entries -> native ROM gate)
+  const constRomNet = tryBuildConstantRom(expr, ctx, bitWidth);
+  if (constRomNet) return memo(constRomNet);
+
+  // 1b. Multi-input MUX detection (chained `(sel == k) ? ...` or synthesized `case`)
   const multiMuxNet = tryBuildMultiMux(expr, ctx, bitWidth);
   if (multiMuxNet) return memo(multiMuxNet);
 
@@ -4792,6 +5409,54 @@ export function importVerilogFilesToCircuits(
       addNetSink(netPinMap, dNet, { gateId: ltId, pinId: 'd' });
       const enNet = buildExprGate(lt.enExpr, ctx, 1);
       addNetSink(netPinMap, enNet, { gateId: ltId, pinId: 'en' });
+    }
+
+    // 3c. Place inferred native RAM and ROM gates from unpacked memory arrays
+    for (const mem of pm.memories) {
+      const mid = uid(mem.kind === 'RAM' ? 'ram' : 'rom');
+      gates.push({
+        id: mid,
+        type: mem.kind,
+        x: 0,
+        y: 0,
+        rotation: 0,
+        label: mem.name,
+        props: {
+          addrBits: mem.addrBits,
+          dataBits: mem.dataBits,
+          memoryData: [...mem.memoryData],
+        },
+      });
+      const addrRaw = buildExprGate(mem.addrExpr, ctx, mem.addrBits);
+      const addrCurW = ctx.netWidths.get(addrRaw) ?? mem.addrBits;
+      const addrNet =
+        addrCurW < mem.addrBits ? zeroExtendNet(addrRaw, addrCurW, mem.addrBits, ctx) : addrRaw;
+      addNetSink(netPinMap, addrNet, { gateId: mid, pinId: 'addr' });
+
+      if (mem.oeExpr) {
+        const oeNet = buildExprGate(mem.oeExpr, ctx, 1);
+        addNetSink(netPinMap, oeNet, { gateId: mid, pinId: 'oe' });
+      }
+      if (mem.outNet) {
+        addNetDriver(netPinMap, mem.outNet, { gateId: mid, pinId: 'dout' });
+        netWidths.set(mem.outNet, mem.dataBits);
+      }
+
+      if (mem.kind === 'RAM') {
+        const dinRaw = buildExprGate(mem.dinExpr ?? '0', ctx, mem.dataBits);
+        const dinCurW = ctx.netWidths.get(dinRaw) ?? mem.dataBits;
+        const dinNet =
+          dinCurW < mem.dataBits ? extendNet(dinRaw, dinCurW, mem.dataBits, ctx) : dinRaw;
+        addNetSink(netPinMap, dinNet, { gateId: mid, pinId: 'din' });
+
+        const weNet = buildExprGate(mem.weExpr ?? "1'b1", ctx, 1);
+        addNetSink(netPinMap, weNet, { gateId: mid, pinId: 'we' });
+
+        const clkSrc = mem.clkNegEdge
+          ? buildExprGate(`~(${mem.clkNet ?? "1'b0"})`, ctx, 1)
+          : (mem.clkNet ?? "1'b0");
+        addNetSink(netPinMap, clkSrc, { gateId: mid, pinId: 'clk' });
+      }
     }
 
     // 4. Place submodule instances (defined & external stubs)

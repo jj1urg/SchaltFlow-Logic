@@ -5,6 +5,7 @@ import {
   Download,
   Eye,
   FileCode2,
+  FilePlus2,
   FolderOpen,
   GitBranch,
   Grid,
@@ -54,6 +55,7 @@ interface TopBarProps {
   onResetSeq: () => void;
   onToggleRouteMode: () => void;
   onChangeGlobalDisplay: (mode: 'instance' | SubcircuitDisplayMode) => void;
+  onNewProject: () => void;
   onSaveProject: () => void;
   onLoadProjectFile: (file: File) => void;
   onImportModuleFile: (file: File) => void;
@@ -95,6 +97,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetSeq,
   onToggleRouteMode,
   onChangeGlobalDisplay,
+  onNewProject,
   onSaveProject,
   onLoadProjectFile,
   onImportModuleFile,
@@ -290,6 +293,14 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <div className="divider" />
 
+          <button
+            className="icon-btn"
+            onClick={onNewProject}
+            data-tooltip="新規プロジェクトを作成"
+            aria-label="新規プロジェクトを作成"
+          >
+            <FilePlus2 size={15} />
+          </button>
           <button
             className="icon-btn"
             onClick={() => openFileRef.current?.click()}

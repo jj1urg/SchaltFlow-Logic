@@ -30,7 +30,7 @@ export interface UseCloudSyncReturn {
   loadingCloudList: boolean;
   busyAction: boolean;
   refreshCloudProjects: () => Promise<void>;
-  saveToCloudNow: () => Promise<void>;
+  saveToCloudNow: () => Promise<boolean>;
   saveAsNewCloudProject: (nameOverride?: string) => Promise<void>;
   openCloudProject: (projectId: string) => Promise<void>;
   resolveConflict: (choice: ConflictResolutionChoice, newName?: string) => Promise<void>;
@@ -227,10 +227,10 @@ export function useCloudSync<T>({
     controllerRef.current?.notifyLocalEdit(JSON.stringify(project));
   }, [project]);
 
-  const saveToCloudNow = useCallback(async () => {
+  const saveToCloudNow = useCallback(async (): Promise<boolean> => {
     if (!user) {
       notifyRef.current('クラウド保存するにはダッシュボード (/) からサインインしてください');
-      return;
+      return false;
     }
     const controller = controllerRef.current!;
     setBusyAction(true);
@@ -239,17 +239,21 @@ export function useCloudSync<T>({
         const res = await controller.flush();
         if (res.ok) {
           notifyRef.current(`クラウドへ保存しました (rev ${res.data.project.revision})`);
-        } else if (res.kind !== 'conflict') {
+          return true;
+        }
+        if (res.kind !== 'conflict') {
           notifyRef.current(res.message);
         }
+        return false;
       } else {
         const res = await controller.saveAsNewCloudProject();
         if (res.ok) {
           replaceBrowserProjectUrl(res.data.project.id);
           notifyRef.current(`「${res.data.project.name}」をクラウドへ保存しました`);
-        } else {
-          notifyRef.current(res.message);
+          return true;
         }
+        notifyRef.current(res.message);
+        return false;
       }
     } finally {
       if (mountedRef.current) setBusyAction(false);

@@ -4928,6 +4928,32 @@ body,
   background: rgba(245, 158, 11, 0.12);
 }
 
+.cloud-choice-btn.primary-choice {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.cloud-choice-btn.danger-choice {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.cloud-choice-btn.danger-choice .choice-title-row {
+  color: #fca5a5;
+}
+
+.choice-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.new-proj-status-note {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--accent-blue);
+}
+
 .cloud-choice-btn strong {
   font-size: 12.5px;
 }

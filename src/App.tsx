@@ -16,6 +16,7 @@ import {
   SymbolEditorModal,
   VerilogImportModal,
 } from './components/Modals';
+import { NewProjectModal } from './components/NewProjectModal';
 import { TopBar } from './components/TopBar';
 import { WatchWaveformPanel } from './components/WatchWaveformPanel';
 import { GATE_CATALOG, GRID_SIZE, snapToGrid } from './core/catalog';
@@ -34,6 +35,11 @@ import {
   WaveformStep,
 } from './core/debug';
 import { buildFeedbackIssueUrl } from './core/feedback';
+import {
+  createBlankLogicProject,
+  NewProjectChoice,
+  shouldConfirmBeforeNewProject,
+} from './core/projectLifecycle';
 import { GateInstance, GateType, Point, ProjectDocument, Wire } from './core/types';
 import { APP_VERSION } from './core/version';
 import { useCloudSync } from './store/useCloudSync';
@@ -145,6 +151,8 @@ export const App: React.FC = () => {
   const [showSymbolModal, setShowSymbolModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showConflictModal, setShowConflictModal] = useState(false);
+  const [showNewProjectModal, setShowNewProjectModal] = useState(false);
+  const pristineBlankFpRef = useRef<string | null>(null);
   const [hdlSourceCircuitId, setHdlSourceCircuitId] = useState<string | null>(null);
 
   const cloudSync = useCloudSync<ProjectDocument>({
@@ -797,6 +805,54 @@ export const App: React.FC = () => {
     store.showToast('プロジェクトを .sflogic.json として保存しました');
   };
 
+  const resetToBlankProject = useCallback(
+    (toastMsg = '新規プロジェクトを作成しました') => {
+      const blank = createBlankLogicProject(project.settings);
+      pristineBlankFpRef.current = JSON.stringify(blank);
+      cloudSync.detachToLocal();
+      setHdlSourceCircuitId(null);
+      store.replaceProjectDocument(blank);
+      setShowNewProjectModal(false);
+      store.showToast(toastMsg);
+    },
+    [cloudSync, project.settings, store],
+  );
+
+  const handleRequestNewProject = () => {
+    const isPristineBlank =
+      pristineBlankFpRef.current !== null && JSON.stringify(project) === pristineBlankFpRef.current;
+    const needConfirm = shouldConfirmBeforeNewProject({
+      syncStatus: cloudSync.syncState.status,
+      linkedProjectId: cloudSync.syncState.projectId,
+      isPristineBlank,
+    });
+    if (!needConfirm) {
+      resetToBlankProject();
+      return;
+    }
+    setShowNewProjectModal(true);
+  };
+
+  const handleNewProjectChoice = async (choice: NewProjectChoice) => {
+    if (choice === 'cancel') {
+      setShowNewProjectModal(false);
+      return;
+    }
+    if (choice === 'save_cloud') {
+      const saved = await cloudSync.saveToCloudNow();
+      if (saved) {
+        resetToBlankProject('クラウドへ保存し、新規プロジェクトを作成しました');
+      }
+      return;
+    }
+    if (choice === 'save_local') {
+      handleSaveProject();
+      resetToBlankProject('ローカルへ保存し、新規プロジェクトを作成しました');
+      return;
+    }
+    resetToBlankProject('前のプロジェクトを破棄し、新規プロジェクトを作成しました');
+  };
+
   const handleLoadProjectFile = (file: File) => {
     void file.text().then((txt) => {
       try {
@@ -866,6 +922,7 @@ export const App: React.FC = () => {
           })
         }
         onChangeGlobalDisplay={(mode) => store.updateSettings({ globalSubcircuitDisplay: mode })}
+        onNewProject={handleRequestNewProject}
         onSaveProject={handleSaveProject}
         onLoadProjectFile={handleLoadProjectFile}
         onImportModuleFile={handleImportModuleFile}
@@ -1336,6 +1393,17 @@ export const App: React.FC = () => {
       )}
 
       {showShortcutsModal && <ShortcutsModal onClose={() => setShowShortcutsModal(false)} />}
+
+      {showNewProjectModal && (
+        <NewProjectModal
+          projectName={project.name}
+          userLoggedIn={Boolean(cloudSync.user)}
+          linkedProjectId={cloudSync.syncState.projectId}
+          syncStatus={cloudSync.syncState.status}
+          busy={cloudSync.busyAction}
+          onChoice={(choice) => void handleNewProjectChoice(choice)}
+        />
+      )}
 
       {showConflictModal && cloudSync.syncState.conflict && (
         <CloudConflictModal

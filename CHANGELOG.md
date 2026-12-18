@@ -6,6 +6,14 @@
 
 ---
 
+## 2026-12-20 — v0.31-r0.0 新規プロジェクト作成動線（4択保存確認モーダル）導入
+
+### 実施内容
+
+- **新規プロジェクト作成＋4択保存確認モーダル** (`src/core/projectLifecycle.ts`, `src/components/NewProjectModal.tsx`, `src/components/TopBar.tsx`, `src/App.tsx`, `src/store/useCloudSync.ts`, `tests/project_lifecycle.test.ts`):
+  - ヘッダ右側に「新規プロジェクトを作成」ボタンを追加しました。
+  - 未保存のローカル作業またはクラウド未同期変更がある場合は「アカウント同期して新規作成 / ローカル保存 (`.sflogic.json`) して新規作成 / 破棄して新規作成 / キャンセル」の 4 択確認モーダルを提示し、クラウド同期済みかつ未編集時は確認を省いて即座に空の新規プロジェクトを作成します。
+
 ## 2026-12-18 — v0.30-r0.0 SystemVerilog 合成拡張（inout 双方向・配列ポート・enum/struct・動的パートセレクト・32bit RAM/ROM・package/.svh）＆ HDL エディタ改善
 
 ### 実施内容

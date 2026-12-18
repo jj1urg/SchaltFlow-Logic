@@ -100,6 +100,7 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
       if (
         g.type === 'MODULE_IN' ||
         g.type === 'MODULE_OUT' ||
+        g.type === 'MODULE_INOUT' ||
         g.type === 'TOGGLE' ||
         g.type === 'BUTTON' ||
         g.type === 'CLOCK' ||

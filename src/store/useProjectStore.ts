@@ -180,7 +180,7 @@ export function useProjectStore() {
         const ov = overrides[g.id];
         if (!ov) continue;
         if (
-          (g.type === 'TOGGLE' || g.type === 'MODULE_IN') &&
+          (g.type === 'TOGGLE' || g.type === 'MODULE_IN' || g.type === 'MODULE_INOUT') &&
           ov.value !== undefined &&
           ov.value !== g.props.value
         ) {
@@ -202,7 +202,10 @@ export function useProjectStore() {
       for (const g of nextCirc.gates) {
         const ov = overrides[g.id];
         if (!ov) continue;
-        if ((g.type === 'TOGGLE' || g.type === 'MODULE_IN') && ov.value !== undefined) {
+        if (
+          (g.type === 'TOGGLE' || g.type === 'MODULE_IN' || g.type === 'MODULE_INOUT') &&
+          ov.value !== undefined
+        ) {
           g.props.value = ov.value;
         } else if (g.type === 'CLOCK' && ov.clockHigh !== undefined) {
           g.props.clockHigh = ov.clockHigh;
@@ -619,7 +622,7 @@ export function useProjectStore() {
           if (!c) return;
           delete c.symbolConfig;
           for (const g of c.gates) {
-            if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') {
+            if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT') {
               delete g.props.portSide;
               delete g.props.portOrder;
             }
@@ -653,7 +656,15 @@ export function useProjectStore() {
         x: gx,
         y: gy,
         rotation: 0,
-        label: customLabel ?? (type === 'MODULE_IN' ? 'IN' : type === 'MODULE_OUT' ? 'OUT' : ''),
+        label:
+          customLabel ??
+          (type === 'MODULE_IN'
+            ? 'IN'
+            : type === 'MODULE_OUT'
+              ? 'OUT'
+              : type === 'MODULE_INOUT'
+                ? 'IO'
+                : ''),
         props: { ...JSON.parse(JSON.stringify(entry.defaultProps)), ...extraProps },
       };
       if (
@@ -1147,21 +1158,28 @@ export function useProjectStore() {
 
   const interactGateClick = useCallback(
     (gate: GateInstance) => {
-      if (gate.type === 'TOGGLE' || gate.type === 'MODULE_IN') {
+      if (gate.type === 'TOGGLE' || gate.type === 'MODULE_IN' || gate.type === 'MODULE_INOUT') {
         const bw = gate.props.bitWidth ?? 1;
+        const isInout = gate.type === 'MODULE_INOUT';
         const computeNext = (curStr: string) => {
+          if (isInout && bw === 1) {
+            const up = curStr.trim().toUpperCase();
+            return up === 'Z' ? '0' : up === '0' ? '1' : 'Z';
+          }
           if (bw === 1) return curStr === '1' ? '0' : '1';
+          if (isInout && curStr.trim().toUpperCase().startsWith('Z')) return '0';
           const cur = parseInt(curStr, 10) || 0;
           return String((cur + 1) & ((1 << bw) - 1));
         };
+        const fallback = isInout ? 'Z' : '0';
         if (editLocked) {
           // Run mode: update lightweight runtimeInputs only (zero project clone, zero netlist recompile!)
           setRuntimeInputs((prev) => {
-            const curVal = prev[gate.id]?.value ?? gate.props.value ?? '0';
+            const curVal = prev[gate.id]?.value ?? gate.props.value ?? fallback;
             return { ...prev, [gate.id]: { ...prev[gate.id], value: computeNext(curVal) } };
           });
         } else {
-          updateGate(gate.id, {}, { value: computeNext(gate.props.value ?? '0') }, false);
+          updateGate(gate.id, {}, { value: computeNext(gate.props.value ?? fallback) }, false);
         }
       } else if (gate.type === 'CLOCK') {
         setRuntimeInputs((prev) => {

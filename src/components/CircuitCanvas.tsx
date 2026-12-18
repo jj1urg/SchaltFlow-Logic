@@ -239,7 +239,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         ? 'IN'
         : draggingGate.type === 'MODULE_OUT'
           ? 'OUT'
-          : '';
+          : draggingGate.type === 'MODULE_INOUT'
+            ? 'IO'
+            : '';
     return {
       id: '__ghost__',
       type: draggingGate.type,

@@ -86,7 +86,9 @@ const DragSymbolOverlay: React.FC<{
         ? 'IN'
         : payload.type === 'MODULE_OUT'
           ? 'OUT'
-          : '';
+          : payload.type === 'MODULE_INOUT'
+            ? 'IO'
+            : '';
     const previewGate: GateInstance = {
       id: '__drag_overlay__',
       type: payload.type,
@@ -511,7 +513,15 @@ export const App: React.FC = () => {
 
   const handleAddAllCircuitPortsToWatch = useCallback(() => {
     if (!activeCircuit) return;
-    const portTypes = new Set(['MODULE_IN', 'MODULE_OUT', 'TOGGLE', 'CLOCK', 'LED', 'NUM_DISPLAY']);
+    const portTypes = new Set([
+      'MODULE_IN',
+      'MODULE_OUT',
+      'MODULE_INOUT',
+      'TOGGLE',
+      'CLOCK',
+      'LED',
+      'NUM_DISPLAY',
+    ]);
     setWatchTargets((prev) => {
       const existing = new Set(prev.map((t) => t.id));
       const added: WatchTarget[] = [];

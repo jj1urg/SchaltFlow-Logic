@@ -12,6 +12,11 @@ export interface HdlDiagnostic {
   message: string;
 }
 
+export interface HdlIgnoredLine {
+  line: number; // 1-based line number
+  reason: string;
+}
+
 const SV_KEYWORDS = new Set([
   'module',
   'endmodule',
@@ -279,6 +284,7 @@ function checkBalancedBlockKeywords(
   masked: string,
   lineOfOffset: (off: number) => number,
   diagnostics: HdlDiagnostic[],
+  rawSource?: string,
 ): void {
   const openToClose: Record<string, string> = {
     module: 'endmodule',
@@ -311,6 +317,7 @@ function checkBalancedBlockKeywords(
   const wordRe = /\b([a-zA-Z_]\w*)\b/g;
   let m: RegExpExecArray | null;
   let moduleCount = 0;
+  let packageOrIfaceCount = 0;
 
   while ((m = wordRe.exec(masked)) !== null) {
     const word = m[1];
@@ -321,6 +328,7 @@ function checkBalancedBlockKeywords(
     if (openToClose[word]) {
       // Ignore `export "DPI-C" function` or `import ...` style rare prefixes; normal open pushes
       if (word === 'module') moduleCount++;
+      if (word === 'package' || word === 'interface') packageOrIfaceCount++;
       stack.push({ kw: word, line: lineOfOffset(pos) });
     } else if (closeToExpected[word]) {
       const allowed = closeToExpected[word];
@@ -368,7 +376,14 @@ function checkBalancedBlockKeywords(
     });
   }
 
-  if (moduleCount === 0 && masked.trim().length > 0) {
+  const hasHeaderDecls =
+    packageOrIfaceCount > 0 ||
+    /\b(?:typedef|localparam|parameter|enum|struct|import)\b/.test(masked) ||
+    Boolean(
+      rawSource && /(?:^|\n)[ \t]*`(?:define|include|ifdef|ifndef|timescale)\b/.test(rawSource),
+    );
+
+  if (moduleCount === 0 && !hasHeaderDecls && masked.trim().length > 0) {
     diagnostics.push({
       line: 1,
       severity: 'error',
@@ -440,12 +455,12 @@ function checkModuleBodies(
   diagnostics: HdlDiagnostic[],
 ): void {
   const modRe =
-    /\bmodule\s+(\w+)\s*(?:#\s*\(([\s\S]*?)\)\s*)?(?:\(([\s\S]*?)\)\s*)?;([\s\S]*?)\bendmodule\b/g;
+    /\bmodule\s+(\w+)\s*(?:import\s+[\s\S]*?;\s*)*(?:#\s*\(([\s\S]*?)\)\s*)?(?:\(([\s\S]*?)\)\s*)?;([\s\S]*?)\bendmodule\b/g;
   let m: RegExpExecArray | null;
 
   // Also detect `module <name> (...)` missing header semicolon before body!
   const badHeaderRe =
-    /\bmodule\s+(\w+)\s*(?:#\s*\([\s\S]*?\)\s*)?(?:\([\s\S]*?\)\s*)?(?=[\r\n]+\s*(?:input|output|wire|logic|reg|assign|always|parameter|localparam|endmodule)\b)/g;
+    /\bmodule\s+(\w+)\s*(?:import\s+[\s\S]*?;\s*)*(?:#\s*\([\s\S]*?\)\s*)?(?:\([\s\S]*?\)\s*)?(?=[\r\n]+\s*(?:input|output|wire|logic|reg|assign|always|parameter|localparam|endmodule)\b)/g;
   let bh: RegExpExecArray | null;
   while ((bh = badHeaderRe.exec(masked)) !== null) {
     if (!bh[0].includes(';')) {
@@ -457,20 +472,46 @@ function checkModuleBodies(
     }
   }
 
+  // Pre-scan `typedef enum` and `typedef struct` type names & enum member constants across the entire file
+  const globalTypedefs = new Set<string>();
+  const globalEnumMembers = new Set<string>();
+  {
+    const tdEnumRe = /\btypedef\s+enum\b[\s\S]*?\{([\s\S]*?)\}\s*(\w+)\s*;/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tdEnumRe.exec(masked)) !== null) {
+      globalTypedefs.add(tm[2]);
+      for (const item of tm[1].split(',')) {
+        const im = item.trim().match(/^(\w+)/);
+        if (im && !SV_KEYWORDS.has(im[1])) globalEnumMembers.add(im[1]);
+      }
+    }
+    const tdStructRe = /\btypedef\s+struct\b[\s\S]*?\{[\s\S]*?\}\s*(\w+)\s*;/g;
+    while ((tm = tdStructRe.exec(masked)) !== null) {
+      globalTypedefs.add(tm[1]);
+    }
+    const tdSimpleRe = /\btypedef\s+(?!enum\b|struct\b)[^;]*?\b(\w+)\s*;/g;
+    while ((tm = tdSimpleRe.exec(masked)) !== null) {
+      globalTypedefs.add(tm[1]);
+    }
+  }
+
   while ((m = modRe.exec(masked)) !== null) {
     const paramsRaw = m[2] ?? '';
     const portsRaw = m[3] ?? '';
     const bodyRaw = m[4] ?? '';
     const bodyStartOff = m.index + m[0].indexOf(bodyRaw);
 
-    // Collect declared identifiers (ports, params, localparams, wires/logic/reg/int/genvar)
-    const declared = new Set<string>();
+    // Collect declared identifiers (ports, params, localparams, wires/logic/reg/int/genvar, typedef vars & enum members)
+    const declared = new Set<string>(globalEnumMembers);
     for (const pm of paramsRaw.matchAll(/\b(\w+)\s*=/g)) {
       if (!SV_KEYWORDS.has(pm[1])) declared.add(pm[1]);
     }
     if (portsRaw) {
       for (const part of portsRaw.split(',')) {
-        const cleaned = part.replace(/\s*=[\s\S]*$/, '').trim();
+        const cleaned = part
+          .replace(/\s*=[\s\S]*$/, '')
+          .replace(/(?:\s*\[[^\]]*\])+\s*$/, '')
+          .trim();
         const nm = cleaned.match(/(\w+)\s*$/);
         if (nm && !SV_KEYWORDS.has(nm[1])) declared.add(nm[1]);
       }
@@ -485,7 +526,16 @@ function checkModuleBodies(
       /\b(?:task\b[\s\S]*?\bendtask|function\b[\s\S]*?\bendfunction|property\b[\s\S]*?\bendproperty|sequence\b[\s\S]*?\bendsequence|covergroup\b[\s\S]*?\bendgroup|specify\b[\s\S]*?\bendspecify)\b/g,
     );
 
-    // Collect body declarations (input/output/inout/wire/logic/reg/bit/int/integer/parameter/localparam/genvar)
+    // Also detect inline `typedef enum { ... }` inside module body
+    const localEnumRe = /\btypedef\s+enum\b[\s\S]*?\{([\s\S]*?)\}\s*(\w+)\s*;/g;
+    let lem: RegExpExecArray | null;
+    while ((lem = localEnumRe.exec(scanBody)) !== null) {
+      globalTypedefs.add(lem[2]);
+      for (const item of lem[1].split(',')) {
+        const im = item.trim().match(/^(\w+)/);
+        if (im && !SV_KEYWORDS.has(im[1])) declared.add(im[1]);
+      }
+    }
     const declRe =
       /\b(?:input|output|inout|wire|logic|reg|bit|int|integer|genvar|parameter|localparam)\b([^;]*);/g;
     let dm: RegExpExecArray | null;
@@ -498,6 +548,19 @@ function checkModuleBodies(
           .trim();
         const nm = lhs.match(/(\w+)\s*$/);
         if (nm && !SV_KEYWORDS.has(nm[1])) declared.add(nm[1]);
+      }
+    }
+    for (const tdName of globalTypedefs) {
+      const tdVarRe = new RegExp(`\\b${tdName}\\b\\s+([^;]+);`, 'g');
+      while ((dm = tdVarRe.exec(scanBody)) !== null) {
+        for (const item of dm[1].split(',')) {
+          const lhs = item
+            .split('=')[0]
+            .replace(/\[[^\]]*\]/g, ' ')
+            .trim();
+          const nm = lhs.match(/(\w+)\s*$/);
+          if (nm && !SV_KEYWORDS.has(nm[1])) declared.add(nm[1]);
+        }
       }
     }
 
@@ -662,8 +725,13 @@ function checkModuleBodies(
             for (const idM of rhsNoLit.matchAll(/\b([a-zA-Z_]\w*)\b/g)) {
               const id = idM[1];
               if (SV_KEYWORDS.has(id) || declared.has(id) || seenUndeclared.has(id)) continue;
-              // Skip member access after `.`
-              if (idM.index > 0 && rhsNoLit[idM.index - 1] === '.') continue;
+              // Skip member access after `.`, package prefix before `::`, or macro after `` ` ``
+              if (
+                idM.index > 0 &&
+                (rhsNoLit[idM.index - 1] === '.' || rhsNoLit[idM.index - 1] === '`')
+              )
+                continue;
+              if (rhsNoLit.slice(idM.index + id.length).startsWith('::')) continue;
               seenUndeclared.add(id);
               diagnostics.push({
                 line,
@@ -687,7 +755,11 @@ function checkModuleBodies(
         }
 
         // Known valid top-level statements: declarations, primitives, module instantiations
+        const firstIdent = trimmed.match(/^(\w+)\b/)?.[1] ?? '';
+        const isTypedefVarDecl =
+          globalTypedefs.has(firstIdent) || /^(?:enum|struct)\b/.test(trimmed);
         const isDecl =
+          isTypedefVarDecl ||
           /^(?:input|output|inout|wire|logic|reg|bit|byte|shortint|int|longint|integer|time|real|realtime|string|event|genvar|parameter|localparam|typedef|import|export)\b/.test(
             trimmed,
           );
@@ -737,7 +809,7 @@ export function validateHdlSource(source: string): HdlDiagnostic[] {
 
   const { masked, lineOfOffset } = maskNonCodePreservingLines(source, diagnostics);
   checkBalancedDelimiters(masked, lineOfOffset, diagnostics);
-  checkBalancedBlockKeywords(masked, lineOfOffset, diagnostics);
+  checkBalancedBlockKeywords(masked, lineOfOffset, diagnostics, source);
 
   // Only inspect internal module bodies if overall module/delimiter structure isn't catastrophically unclosed
   const hasStructuralErr = diagnostics.some((d) => d.severity === 'error');
@@ -760,4 +832,227 @@ export function validateHdlSource(source: string): HdlDiagnostic[] {
     return 0;
   });
   return unique;
+}
+
+/**
+ * Find 1-based source line numbers that logic synthesis ignores (non-synthesizable blocks,
+ * simulation directives, assertions, system task calls, etc.) so the HDL editor can keep
+ * them verbatim and highlight them instead of deleting them.
+ */
+export function findSynthesisIgnoredLines(source: string): HdlIgnoredLine[] {
+  if (!source) return [];
+
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lineOfOffset = (off: number): number => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= off) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+
+  const ignoredMap = new Map<number, string>();
+  const markRange = (startOff: number, endOff: number, reason: string) => {
+    const startLine = lineOfOffset(Math.max(0, startOff));
+    const endLine = lineOfOffset(Math.max(startOff, endOff - 1));
+    for (let ln = startLine; ln <= endLine; ln++) {
+      if (!ignoredMap.has(ln)) {
+        ignoredMap.set(ln, reason);
+      }
+    }
+  };
+
+  // Build comment/string-masked version (keeping compiler directives intact for detection, then masking)
+  const chars = Array.from(source);
+  const len = source.length;
+  let i = 0;
+  while (i < len) {
+    const ch = source[i];
+    if (ch === '/' && source[i + 1] === '/') {
+      while (i < len && source[i] !== '\n') {
+        chars[i] = ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] !== '\n') chars[i] = ' ';
+        i++;
+      }
+      if (i + 1 < len) {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      chars[i] = ' ';
+      i++;
+      while (i < len && source[i] !== '"') {
+        if (source[i] === '\\' && i + 1 < len) {
+          if (source[i] !== '\n') chars[i] = ' ';
+          i++;
+        }
+        if (source[i] !== '\n') chars[i] = ' ';
+        i++;
+      }
+      if (i < len && source[i] === '"') {
+        chars[i] = ' ';
+        i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  const code = chars.join('');
+
+  // 1. Compiler directives ignored by synthesis
+  {
+    const dirRe =
+      /^[ \t]*(`(?:timescale|default_nettype|celldefine|endcelldefine|resetall|pragma|begin_keywords|end_keywords|unconnected_drive|nounconnected_drive)\b[^\n]*)/gm;
+    let m: RegExpExecArray | null;
+    while ((m = dirRe.exec(code)) !== null) {
+      const directiveName = m[1].trim().split(/\s+/)[0];
+      markRange(
+        m.index,
+        m.index + m[0].length,
+        `シミュレーション用ディレクティブ (${directiveName})`,
+      );
+    }
+  }
+
+  // 2. Named end-delimited non-synthesizable blocks
+  const pairBlocks: [string, string, string][] = [
+    ['task', 'endtask', '非合成ブロック (task)'],
+    ['function', 'endfunction', '非合成ブロック (function)'],
+    ['property', 'endproperty', '検証用ブロック (property)'],
+    ['sequence', 'endsequence', '検証用ブロック (sequence)'],
+    ['covergroup', 'endgroup', '検証用ブロック (covergroup)'],
+    ['clocking', 'endclocking', '検証用ブロック (clocking)'],
+    ['class', 'endclass', '検証用ブロック (class)'],
+    ['specify', 'endspecify', '遅延指定ブロック (specify)'],
+  ];
+  for (const [kwStart, kwEnd, reason] of pairBlocks) {
+    const re = new RegExp(`\\b${kwStart}\\b[\\s\\S]*?\\b${kwEnd}\\b`, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(code)) !== null) {
+      markRange(m.index, m.index + m[0].length, reason);
+    }
+  }
+
+  // Helper to scan a procedural body (`begin ... end` or single statement up to `;`)
+  const scanProcEnd = (startPos: number): number => {
+    let p = startPos;
+    while (p < code.length && /\s/.test(code[p])) p++;
+    if (p >= code.length) return p;
+    if (code.slice(p).startsWith('begin') && !/\w/.test(code[p + 5] ?? '')) {
+      let depth = 0;
+      const tokRe = /\b(?:begin|end)\b/g;
+      tokRe.lastIndex = p;
+      let tm: RegExpExecArray | null;
+      while ((tm = tokRe.exec(code)) !== null) {
+        if (tm[0] === 'begin') depth++;
+        else {
+          depth--;
+          if (depth === 0) return tm.index + tm[0].length;
+        }
+      }
+      return code.length;
+    }
+    let pDepth = 0;
+    while (p < code.length) {
+      const ch = code[p];
+      if (ch === '(') pDepth++;
+      else if (ch === ')') pDepth = Math.max(0, pDepth - 1);
+      else if (ch === ';' && pDepth === 0) return p + 1;
+      p++;
+    }
+    return code.length;
+  };
+
+  // 3. `final` blocks (always ignored) and `initial` blocks (ignored unless pure memory array initialization)
+  {
+    const finalRe = /\bfinal\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = finalRe.exec(code)) !== null) {
+      const end = scanProcEnd(m.index + m[0].length);
+      markRange(m.index, end, '非合成ブロック (final)');
+      finalRe.lastIndex = Math.max(finalRe.lastIndex, end);
+    }
+  }
+  {
+    const initRe = /\binitial\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = initRe.exec(code)) !== null) {
+      const end = scanProcEnd(m.index + m[0].length);
+      const body = code.slice(m.index + m[0].length, end);
+      const hasMemInitAssign = /\b[a-zA-Z_]\w*\s*\[[^\]]+\]\s*<?=?\s*/.test(body);
+      const hasSimConstruct =
+        /\$(?!clog2\b|bits\b|signed\b|unsigned\b|size\b|left\b|right\b|high\b|low\b)\w+/.test(
+          body,
+        ) || /#\s*\d/.test(body);
+      if (!hasMemInitAssign || hasSimConstruct) {
+        markRange(m.index, end, '非合成ブロック (initial)');
+      }
+      initRe.lastIndex = Math.max(initRe.lastIndex, end);
+    }
+  }
+
+  // 4. Assertions / assumptions / covers
+  {
+    const assertRe = /(?:\b\w+\s*:\s*)?\b(assert|assume|cover|restrict|expect)\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = assertRe.exec(code)) !== null) {
+      let k = m.index + m[0].length;
+      let pDepth = 0;
+      while (k < code.length) {
+        const ch = code[k];
+        if (ch === '(') pDepth++;
+        else if (ch === ')') pDepth = Math.max(0, pDepth - 1);
+        else if (ch === ';' && pDepth === 0) {
+          k++;
+          break;
+        }
+        k++;
+      }
+      markRange(m.index, k, `検証アサーション (${m[1]})`);
+      assertRe.lastIndex = Math.max(assertRe.lastIndex, k);
+    }
+  }
+
+  // 5. Standalone system task calls ($display, $finish, $monitor, etc.)
+  {
+    const sysRe =
+      /(?:^|[;\n])[ \t]*(?:#\s*(?:\([^)]*\)|\d+)\s*)?(\$(?!clog2\b|bits\b|signed\b|unsigned\b|size\b|left\b|right\b|high\b|low\b)\w+)\s*(?:\([\s\S]*?\))?\s*;/g;
+    let m: RegExpExecArray | null;
+    while ((m = sysRe.exec(code)) !== null) {
+      const taskStart = m.index + m[0].indexOf('$');
+      markRange(taskStart, m.index + m[0].length, `システムタスク (${m[1]})`);
+    }
+  }
+
+  // 6. Non-structural declarations (timeunit, timeprecision, real, string, event, export, import)
+  {
+    const declRe =
+      /^[ \t]*(import|export|timeunit|timeprecision|real|realtime|string|event)\b[^;]*;/gm;
+    let m: RegExpExecArray | null;
+    while ((m = declRe.exec(code)) !== null) {
+      markRange(m.index, m.index + m[0].length, `非合成宣言 (${m[1]})`);
+    }
+  }
+
+  return Array.from(ignoredMap.entries())
+    .map(([line, reason]) => ({ line, reason }))
+    .sort((a, b) => a.line - b.line);
 }

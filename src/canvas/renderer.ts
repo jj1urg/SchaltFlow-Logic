@@ -978,6 +978,7 @@ function drawGate(
       break;
     case 'MODULE_IN':
     case 'MODULE_OUT':
+    case 'MODULE_INOUT':
       drawModulePortGate(
         ctx,
         hw,
@@ -1082,6 +1083,7 @@ function drawGate(
     gate.label &&
     gate.type !== 'MODULE_IN' &&
     gate.type !== 'MODULE_OUT' &&
+    gate.type !== 'MODULE_INOUT' &&
     gate.type !== 'TUNNEL'
   ) {
     const bounds = getGateBounds(gate, project);
@@ -1750,33 +1752,49 @@ function drawModulePortGate(
   rotation = gate.rotation,
 ) {
   const isIn = gate.type === 'MODULE_IN';
+  const isInout = gate.type === 'MODULE_INOUT';
   const bw = gate.props.bitWidth ?? 1;
   const editOn =
     !showSignals &&
-    isIn &&
-    dominantState(fromLiteral(rt?.value ?? gate.props.value ?? '0', bw)) === BIT_1;
+    (isIn || isInout) &&
+    dominantState(fromLiteral(rt?.value ?? gate.props.value ?? (isInout ? 'Z' : '0'), bw)) ===
+      BIT_1;
 
-  // Both MODULE_IN and MODULE_OUT share the exact same right-pointing pentagon/tag shape:
-  // MODULE_IN connects at the right pointed tip (+hw, 0);
-  // MODULE_OUT connects at the midpoint of the opposite flat left edge (-hw, 0)!
+  // MODULE_INOUT uses a distinctive double-pointed hexagonal tag (pointed at both -hw and +hw);
+  // MODULE_IN / MODULE_OUT share the right-pointing pentagon/tag shape.
   ctx.beginPath();
-  ctx.moveTo(-hw, -hh + 4);
-  ctx.lineTo(hw - 12, -hh + 4);
-  ctx.lineTo(hw, 0);
-  ctx.lineTo(hw - 12, hh - 4);
-  ctx.lineTo(-hw, hh - 4);
+  if (isInout) {
+    ctx.moveTo(-hw, 0);
+    ctx.lineTo(-hw + 10, -hh + 4);
+    ctx.lineTo(hw - 10, -hh + 4);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(hw - 10, hh - 4);
+    ctx.lineTo(-hw + 10, hh - 4);
+  } else {
+    ctx.moveTo(-hw, -hh + 4);
+    ctx.lineTo(hw - 12, -hh + 4);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(hw - 12, hh - 4);
+    ctx.lineTo(-hw, hh - 4);
+  }
   ctx.closePath();
-  ctx.fillStyle = isIn ? '#172554' : '#1e1b4b';
+  ctx.fillStyle = isInout ? '#134e4a' : isIn ? '#172554' : '#1e1b4b';
   ctx.fill();
-  ctx.strokeStyle = showSignals ? color : editOn ? 'rgba(74, 222, 128, 0.7)' : '#6366f1';
+  ctx.strokeStyle = showSignals
+    ? color
+    : editOn
+      ? 'rgba(74, 222, 128, 0.7)'
+      : isInout
+        ? '#14b8a6'
+        : '#6366f1';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  const lbl =
-    bw > 1 ? `${gate.label || (isIn ? 'IN' : 'OUT')}[${bw}]` : gate.label || (isIn ? 'IN' : 'OUT');
+  const fallback = isInout ? 'IO' : isIn ? 'IN' : 'OUT';
+  const lbl = bw > 1 ? `${gate.label || fallback}[${bw}]` : gate.label || fallback;
   withUprightText(
     ctx,
-    -4,
+    isInout ? 0 : -4,
     0,
     rotation,
     () => {
@@ -1784,7 +1802,7 @@ function drawModulePortGate(
       ctx.font = '700 11px ui-monospace, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      drawOverbarText(ctx, lbl, 0, 0, hw * 2 - 16);
+      drawOverbarText(ctx, lbl, 0, 0, hw * 2 - 20);
     },
     'no-upside-down',
   );

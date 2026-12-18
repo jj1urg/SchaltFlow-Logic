@@ -825,9 +825,12 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     resolveCircuitSymbolPins(circuit).map((sp, idx) => [sp.portGateId, idx]),
   );
   const portGates = circuit.gates
-    .filter((g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT')
+    .filter((g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT')
     .sort((a, b) => {
-      if (a.type !== b.type) return a.type === 'MODULE_IN' ? -1 : 1;
+      if (a.type !== b.type) {
+        const rank = (t: string) => (t === 'MODULE_IN' ? 0 : t === 'MODULE_INOUT' ? 1 : 2);
+        return rank(a.type) - rank(b.type);
+      }
       return (resolvedOrder.get(a.id) ?? 999) - (resolvedOrder.get(b.id) ?? 999);
     });
 
@@ -969,7 +972,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       {portGates.length > 0 && (
         <div className="live-popup-ports">
           {portGates.map((pg) => {
-            const pk = `${pg.id}:${pg.type === 'MODULE_IN' ? 'out' : 'in'}`;
+            const pk = `${pg.id}:${pg.type === 'MODULE_IN' ? 'out' : pg.type === 'MODULE_INOUT' ? 'io' : 'in'}`;
             const val = snapshot?.pinValues[pk];
             const bit = dominantState(val);
             const xCause = bit === BIT_X ? snapshot?.pinXCauses?.[pk] : undefined;
@@ -980,8 +983,10 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
               : '#64748b';
             return (
               <span key={pg.id} className="live-port-chip">
-                <span className={`live-port-dir ${pg.type === 'MODULE_IN' ? 'in' : 'out'}`}>
-                  {pg.type === 'MODULE_IN' ? 'IN' : 'OUT'}
+                <span
+                  className={`live-port-dir ${pg.type === 'MODULE_IN' ? 'in' : pg.type === 'MODULE_INOUT' ? 'inout' : 'out'}`}
+                >
+                  {pg.type === 'MODULE_IN' ? 'IN' : pg.type === 'MODULE_INOUT' ? 'IO' : 'OUT'}
                 </span>
                 <span className="live-port-name">
                   <OverbarText text={pg.label} />

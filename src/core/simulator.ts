@@ -159,8 +159,14 @@ function computeCombinationalSccs(
     for (const p of pins) {
       const idx = gateIdxById.get(p.gateId);
       if (idx === undefined) continue;
+      const gType = gates[idx].type;
       if (p.pin.dir === 'out') {
         drivers.push(idx);
+      } else if (p.pin.dir === 'inout' && (gType === 'MODULE_INOUT' || gType === 'SUBCIRCUIT')) {
+        drivers.push(idx);
+        if (gType === 'SUBCIRCUIT') {
+          combReaders.push(idx);
+        }
       } else if (p.pin.dir === 'in' && isCombinationalInputPin(gates[idx], p.pin.id)) {
         combReaders.push(idx);
       }
@@ -553,6 +559,7 @@ export function simulateCompiledCircuit(
     recordSideEffects: boolean,
     pinStubDriven: Set<string>,
     pinOscSubDriven: Set<string>,
+    readExternalPinFn?: (gateId: string, pinId: string, width: number) => LogicValue,
   ) => {
     const p = gate.props;
     const bw = Math.max(1, p.bitWidth ?? 1);
@@ -564,6 +571,13 @@ export function simulateCompiledCircuit(
         const valStr = rt?.value ?? p.value ?? '0';
         const val = ext ? resizeValue(ext, bw, BIT_0) : fromLiteral(valStr, bw);
         drivePinFn(gate.id, 'out', val);
+        break;
+      }
+      case 'MODULE_INOUT': {
+        const ext = options.externalInputs?.[gate.id];
+        const valStr = rt?.value ?? p.value ?? 'Z';
+        const val = ext ? fitValueWidth(ext, bw) : fromLiteral(valStr, bw);
+        drivePinFn(gate.id, 'io', val);
         break;
       }
       case 'TOGGLE': {
@@ -961,7 +975,7 @@ export function simulateCompiledCircuit(
 
       case 'RAM': {
         const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
-        const db = Math.max(1, Math.min(16, p.dataBits ?? 4));
+        const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
         const size = 1 << ab;
         const mem = seqState.ramData[gate.id] ?? new Array<number>(size).fill(0);
         const addrVal = readPinFn(gate.id, 'addr', ab);
@@ -981,7 +995,7 @@ export function simulateCompiledCircuit(
 
       case 'ROM': {
         const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
-        const db = Math.max(1, Math.min(16, p.dataBits ?? 4));
+        const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
         const size = 1 << ab;
         const mem = p.memoryData ?? [];
         const addrVal = readPinFn(gate.id, 'addr', ab);
@@ -1025,6 +1039,10 @@ export function simulateCompiledCircuit(
         for (const pin of pins) {
           if (pin.dir === 'in') {
             extInputs[pin.id] = readPinFn(gate.id, pin.id, pin.bitWidth);
+          } else if (pin.dir === 'inout') {
+            extInputs[pin.id] = readExternalPinFn
+              ? readExternalPinFn(gate.id, pin.id, pin.bitWidth)
+              : makeUniform(BIT_Z, pin.bitWidth);
           }
         }
 
@@ -1037,7 +1055,7 @@ export function simulateCompiledCircuit(
         });
         if (recordSideEffects) subSnapshots[gate.id] = snap;
 
-        // Read MODULE_OUT pins from subcircuit snapshot
+        // Read MODULE_OUT and MODULE_INOUT internal drive values from subcircuit snapshot
         for (const pin of pins) {
           if (pin.dir === 'out') {
             const pk = pinKey(gate.id, pin.id);
@@ -1050,6 +1068,13 @@ export function simulateCompiledCircuit(
             } else {
               pinOscSubDriven.delete(pk);
             }
+          } else if (pin.dir === 'inout') {
+            const pk = pinKey(gate.id, pin.id);
+            const internalDrive =
+              snap.inoutInternalDrives?.[pin.id] ?? makeUniform(BIT_Z, pin.bitWidth);
+            drivePinFn(gate.id, pin.id, fitValueWidth(internalDrive, pin.bitWidth));
+            pinStubDriven.delete(pk);
+            pinOscSubDriven.delete(pk);
           }
         }
         break;
@@ -1073,6 +1098,21 @@ export function simulateCompiledCircuit(
       netDriverValues.set(netId, map);
     }
     map.set(pk, val);
+  };
+
+  /** Resolve all drivers on a pin's net EXCEPT the pin itself (prevents bidirectional inout echo-back) */
+  const readExternalPin = (gateId: string, pinId: string, width: number): LogicValue => {
+    const pk = pinKey(gateId, pinId);
+    const netId = graph.pinToNet.get(pk);
+    if (!netId) return makeUniform(BIT_Z, width);
+    const driverMap = netDriverValues.get(netId);
+    if (!driverMap) return makeUniform(BIT_Z, width);
+    const others: LogicValue[] = [];
+    for (const [drvPk, val] of driverMap.entries()) {
+      if (drvPk !== pk) others.push(val);
+    }
+    if (others.length === 0) return makeUniform(BIT_Z, width);
+    return fitValueWidth(resolveValues(others, graph.netWidth.get(netId) ?? width), width);
   };
 
   const resolveOwnedNet = (netId: string): { changed: boolean; isOscSub: boolean } => {
@@ -1121,7 +1161,15 @@ export function simulateCompiledCircuit(
   for (const scc of graph.sccs) {
     if (!scc.isCyclic) {
       for (const gate of scc.gates) {
-        evaluateGate(gate, readPin, drivePin, true, pinStubDriven, pinOscSubDriven);
+        evaluateGate(
+          gate,
+          readPin,
+          drivePin,
+          true,
+          pinStubDriven,
+          pinOscSubDriven,
+          readExternalPin,
+        );
       }
       for (const netId of scc.ownedNets) {
         resolveOwnedNet(netId);
@@ -1134,7 +1182,15 @@ export function simulateCompiledCircuit(
     for (let iter = 0; iter < MAX_DELTA_ITERATIONS; iter++) {
       if (iter + 1 > iterations) iterations = iter + 1;
       for (const gate of scc.gates) {
-        evaluateGate(gate, readPin, drivePin, true, pinStubDriven, pinOscSubDriven);
+        evaluateGate(
+          gate,
+          readPin,
+          drivePin,
+          true,
+          pinStubDriven,
+          pinOscSubDriven,
+          readExternalPin,
+        );
       }
       let changed = false;
       const changedNets = new Set<string>();
@@ -1248,8 +1304,22 @@ export function simulateCompiledCircuit(
             }
           };
 
+          const pReadExternalPin = (gateId: string, pinId: string, width: number): LogicValue => {
+            const pk = pinKey(gateId, pinId);
+            const netId = graph.pinToNet.get(pk);
+            if (!netId) return makeUniform(BIT_Z, width);
+            const dMap = pDriverVals.get(netId);
+            if (!dMap) return makeUniform(BIT_Z, width);
+            const others: LogicValue[] = [];
+            for (const [drvPk, val] of dMap.entries()) {
+              if (drvPk !== pk) others.push(val);
+            }
+            if (others.length === 0) return makeUniform(BIT_Z, width);
+            return fitValueWidth(resolveValues(others, graph.netWidth.get(netId) ?? width), width);
+          };
+
           for (const gate of scc.gates) {
-            evaluateGate(gate, pReadPin, pDrivePin, false, dummyStub, dummyOsc);
+            evaluateGate(gate, pReadPin, pDrivePin, false, dummyStub, dummyOsc, pReadExternalPin);
           }
 
           if (!changed) {
@@ -1457,7 +1527,7 @@ export function simulateCompiledCircuit(
         }
       } else if (gate.type === 'RAM') {
         const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
-        const db = Math.max(1, Math.min(16, p.dataBits ?? 4));
+        const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
         const size = 1 << ab;
         const addr = toUnsignedInt(readPin(gate.id, 'addr', ab));
         const we = readPin(gate.id, 'we', 1).bits[0];
@@ -1513,6 +1583,8 @@ export function simulateCompiledCircuit(
           for (const pin of pins) {
             if (pin.dir === 'in') {
               extInputs[pin.id] = readPin(gate.id, pin.id, pin.bitWidth);
+            } else if (pin.dir === 'inout') {
+              extInputs[pin.id] = readExternalPin(gate.id, pin.id, pin.bitWidth);
             }
           }
           const subComp = subCompiled[gate.props.subcircuitId] ?? compileCircuit(subDoc, project);
@@ -1527,6 +1599,12 @@ export function simulateCompiledCircuit(
             if (pin.dir === 'out') {
               const prevOut = prevSubSnap?.pinValues[pinKey(pin.id, 'in')];
               const nextOut = nextSubSnap.pinValues[pinKey(pin.id, 'in')];
+              if (!valuesEqual(prevOut, nextOut)) {
+                anySequentialChanged = true;
+              }
+            } else if (pin.dir === 'inout') {
+              const prevOut = prevSubSnap?.inoutInternalDrives?.[pin.id];
+              const nextOut = nextSubSnap.inoutInternalDrives?.[pin.id];
               if (!valuesEqual(prevOut, nextOut)) {
                 anySequentialChanged = true;
               }
@@ -1576,6 +1654,14 @@ export function simulateCompiledCircuit(
     ramCopy[gid] = arr.slice();
   }
 
+  const inoutInternalDrives: Record<string, LogicValue> = {};
+  for (const gate of circuit.gates) {
+    if (gate.type === 'MODULE_INOUT') {
+      const bw = Math.max(1, gate.props.bitWidth ?? 1);
+      inoutInternalDrives[gate.id] = readExternalPin(gate.id, 'io', bw);
+    }
+  }
+
   return {
     pinValues,
     pinDrivenValues,
@@ -1586,6 +1672,7 @@ export function simulateCompiledCircuit(
     gateInternalValues,
     ramData: ramCopy,
     subSnapshots,
+    inoutInternalDrives,
     iterations,
     oscillating,
   };

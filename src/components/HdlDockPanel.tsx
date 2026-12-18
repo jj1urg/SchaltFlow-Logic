@@ -25,7 +25,12 @@ import {
   HdlSourceFile,
   listModuleNamesInFiles,
 } from '../core/hdl';
-import { HdlDiagnostic, validateHdlSource } from '../core/hdlDiagnostics';
+import {
+  findSynthesisIgnoredLines,
+  HdlDiagnostic,
+  HdlIgnoredLine,
+  validateHdlSource,
+} from '../core/hdlDiagnostics';
 import {
   copyCurrentLine,
   cutCurrentLine,
@@ -313,6 +318,15 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
     }
     return map;
   }, [diagnostics]);
+  const ignoredLines: HdlIgnoredLine[] = useMemo(
+    () => findSynthesisIgnoredLines(activeSource),
+    [activeSource],
+  );
+  const ignoredByLine = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const item of ignoredLines) map.set(item.line, item.reason);
+    return map;
+  }, [ignoredLines]);
   const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
   const warningCount = diagnostics.length - errorCount;
 
@@ -767,7 +781,7 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
           ))}
         </div>
       )}
-      {canEdit && diagnostics.length > 0 && (
+      {canEdit && (diagnostics.length > 0 || ignoredLines.length > 0) && (
         <div className="hdl-diag-bar" role="status" aria-label="HDL 構文診断">
           {diagnostics.slice(0, 4).map((d, i) => (
             <button
@@ -782,6 +796,21 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
           ))}
           {diagnostics.length > 4 && (
             <span className="hdl-diag-more">他 {diagnostics.length - 4} 件</span>
+          )}
+          {ignoredLines.length > 0 && (
+            <button
+              className="hdl-diag-item ignored"
+              onClick={() => jumpToLine(ignoredLines[0].line)}
+              title={`論理合成で無視される行（削除せず保持）: ${ignoredLines
+                .slice(0, 5)
+                .map((x) => `L${x.line} ${x.reason}`)
+                .join(' / ')}`}
+            >
+              <span className="hdl-diag-ln">無視 {ignoredLines.length}行</span>
+              <span className="hdl-diag-msg">
+                L{ignoredLines[0].line}: {ignoredLines[0].reason}
+              </span>
+            </button>
           )}
         </div>
       )}
@@ -871,12 +900,26 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
               <div ref={gutterRef} className="hdl-editor-gutter" aria-hidden="true">
                 {lines.map((_, idx) => {
                   const sev = diagByLine.get(idx + 1);
+                  const ignoredReason = ignoredByLine.get(idx + 1);
+                  const cls =
+                    sev === 'error'
+                      ? 'ln-err'
+                      : sev === 'warning'
+                        ? 'ln-warn'
+                        : ignoredReason
+                          ? 'ln-ignored'
+                          : '';
                   return (
                     <div
                       key={idx}
-                      className={`hdl-editor-ln ${sev === 'error' ? 'ln-err' : sev === 'warning' ? 'ln-warn' : ''}`}
+                      className={`hdl-editor-ln ${cls}`}
+                      title={ignoredReason ? `論理合成で無視: ${ignoredReason}` : undefined}
                     >
-                      {sev && <span className={`hdl-ln-dot ${sev}`} />}
+                      {sev ? (
+                        <span className={`hdl-ln-dot ${sev}`} />
+                      ) : ignoredReason ? (
+                        <span className="hdl-ln-dot ignored" />
+                      ) : null}
                       <span>{idx + 1}</span>
                     </div>
                   );
@@ -886,11 +929,17 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
                 <pre ref={highlightRef} className="hdl-editor-highlight" aria-hidden="true">
                   {lines.map((ln, idx) => {
                     const sev = diagByLine.get(idx + 1);
+                    const ignoredReason = ignoredByLine.get(idx + 1);
+                    const cls =
+                      sev === 'error'
+                        ? 'hl-err'
+                        : sev === 'warning'
+                          ? 'hl-warn'
+                          : ignoredReason
+                            ? 'hl-ignored'
+                            : '';
                     return (
-                      <div
-                        key={idx}
-                        className={`hdl-ed-hl-line ${sev === 'error' ? 'hl-err' : sev === 'warning' ? 'hl-warn' : ''}`}
-                      >
+                      <div key={idx} className={`hdl-ed-hl-line ${cls}`}>
                         {highlightHdlLine(ln)}
                       </div>
                     );
@@ -1093,12 +1142,19 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
                   : undefined
               }
             >
-              {lines.map((ln, idx) => (
-                <div key={idx} className="hdl-line">
-                  <span className="hdl-ln">{idx + 1}</span>
-                  <span className="hdl-code">{highlightHdlLine(ln)}</span>
-                </div>
-              ))}
+              {lines.map((ln, idx) => {
+                const ignoredReason = ignoredByLine.get(idx + 1);
+                return (
+                  <div
+                    key={idx}
+                    className={`hdl-line ${ignoredReason ? 'hl-ignored' : ''}`}
+                    title={ignoredReason ? `論理合成で無視（保持）: ${ignoredReason}` : undefined}
+                  >
+                    <span className="hdl-ln">{idx + 1}</span>
+                    <span className="hdl-code">{highlightHdlLine(ln)}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

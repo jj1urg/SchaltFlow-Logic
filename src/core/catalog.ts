@@ -57,6 +57,16 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     defaultHeight: 36,
     defaultProps: { bitWidth: 1 },
   },
+  MODULE_INOUT: {
+    type: 'MODULE_INOUT',
+    name: 'モジュール双方向 (Inout)',
+    shortName: 'INOUT',
+    category: 'io',
+    description: 'モジュール外部との双方向トライステート端子（単独実行時は Z/0/1 切替可能）',
+    defaultWidth: 72,
+    defaultHeight: 36,
+    defaultProps: { bitWidth: 1, value: 'Z' },
+  },
   TOGGLE: {
     type: 'TOGGLE',
     name: 'スイッチ / レバー (Toggle)',
@@ -705,13 +715,15 @@ export function comparePortGatePosition(a: GateInstance, b: GateInstance): numbe
  */
 export function buildAutoSymbolPins(circuit: CircuitDocument): ModuleSymbolPin[] {
   const portGates = circuit.gates
-    .filter((g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT')
+    .filter((g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT')
     .sort(comparePortGatePosition);
   return portGates.map((g, idx) => {
-    const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
+    const dir: 'in' | 'out' | 'inout' =
+      g.type === 'MODULE_IN' ? 'in' : g.type === 'MODULE_INOUT' ? 'inout' : 'out';
+    const fallbackName = dir === 'in' ? 'IN' : dir === 'inout' ? 'IO' : 'OUT';
     return {
       portGateId: g.id,
-      name: g.label || (dir === 'in' ? 'IN' : 'OUT'),
+      name: g.label || fallbackName,
       dir,
       side: getDefaultPortSideForGate(g),
       order: idx,
@@ -723,7 +735,7 @@ export function buildAutoSymbolPins(circuit: CircuitDocument): ModuleSymbolPin[]
 /**
  * Resolve effective symbol pins for a circuit:
  * - If the user has never customized `symbolConfig` (or reset it to auto), applies the
- *   canvas XY ordering and opposite-pin-side rule to all MODULE_IN / MODULE_OUT gates.
+ *   canvas XY ordering and opposite-pin-side rule to all MODULE_IN / MODULE_OUT / MODULE_INOUT gates.
  * - If `symbolConfig` has been customized by the user, preserves customized side & order for
  *   existing port gates (pruning deleted gates), and appends newly added port gates starting
  *   at `maxOrder + 1` using the XY ordering and opposite-pin-side rule among newly added ports only.
@@ -736,7 +748,7 @@ export function resolveCircuitSymbolPins(circuit: CircuitDocument | undefined): 
 
   const portGateMap = new Map<string, GateInstance>();
   for (const g of circuit.gates) {
-    if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') {
+    if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT') {
       portGateMap.set(g.id, g);
     }
   }
@@ -749,11 +761,13 @@ export function resolveCircuitSymbolPins(circuit: CircuitDocument | undefined): 
     const g = portGateMap.get(sp.portGateId);
     if (!g) continue;
     savedIds.add(sp.portGateId);
-    const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
+    const dir: 'in' | 'out' | 'inout' =
+      g.type === 'MODULE_IN' ? 'in' : g.type === 'MODULE_INOUT' ? 'inout' : 'out';
+    const fallbackName = dir === 'in' ? 'IN' : dir === 'inout' ? 'IO' : 'OUT';
     if (sp.order > maxOrder) maxOrder = sp.order;
     resolved.push({
       portGateId: sp.portGateId,
-      name: g.label || sp.name || (dir === 'in' ? 'IN' : 'OUT'),
+      name: g.label || sp.name || fallbackName,
       dir,
       side: sp.side,
       order: sp.order,
@@ -762,14 +776,20 @@ export function resolveCircuitSymbolPins(circuit: CircuitDocument | undefined): 
   }
 
   const addedPorts = circuit.gates
-    .filter((g) => (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') && !savedIds.has(g.id))
+    .filter(
+      (g) =>
+        (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT') &&
+        !savedIds.has(g.id),
+    )
     .sort(comparePortGatePosition);
 
   addedPorts.forEach((g, idx) => {
-    const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
+    const dir: 'in' | 'out' | 'inout' =
+      g.type === 'MODULE_IN' ? 'in' : g.type === 'MODULE_INOUT' ? 'inout' : 'out';
+    const fallbackName = dir === 'in' ? 'IN' : dir === 'inout' ? 'IO' : 'OUT';
     resolved.push({
       portGateId: g.id,
-      name: g.label || (dir === 'in' ? 'IN' : 'OUT'),
+      name: g.label || fallbackName,
       dir,
       side: getDefaultPortSideForGate(g),
       order: maxOrder + 1 + idx,
@@ -804,7 +824,7 @@ export function computeAutoSymbolSize(
 function getSubcircuitPins(sub: CircuitDocument | undefined): {
   id: string;
   name: string;
-  dir: 'in' | 'out';
+  dir: 'in' | 'out' | 'inout';
   side: PinSide;
   order: number;
   bitWidth: number;
@@ -849,6 +869,9 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
     case 'LED':
     case 'NUM_DISPLAY':
       return [{ id: 'in', name: 'IN', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: bw }];
+
+    case 'MODULE_INOUT':
+      return [{ id: 'io', name: 'IO', dir: 'inout', side: 'left', x: -hw, y: 0, bitWidth: bw }];
 
     case 'SEVEN_SEG': {
       const cfg = getSevenSegConfig(p);
@@ -1278,7 +1301,7 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
 
     case 'RAM': {
       const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
-      const db = Math.max(1, Math.min(16, p.dataBits ?? 4));
+      const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
       return [
         { id: 'addr', name: 'A', dir: 'in', side: 'left', x: -hw, y: -30, bitWidth: ab },
         { id: 'din', name: 'DI', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: db },
@@ -1291,7 +1314,7 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
 
     case 'ROM': {
       const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
-      const db = Math.max(1, Math.min(16, p.dataBits ?? 4));
+      const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
       return [
         { id: 'addr', name: 'A', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: ab },
         { id: 'oe', name: 'OE', dir: 'in', side: 'left', x: -hw, y: 10, bitWidth: 1 },
@@ -1369,7 +1392,7 @@ export function getGateBounds(
 
 const REPLACEMENT_GROUPS: GateType[][] = [
   ['TOGGLE', 'BUTTON', 'CLOCK', 'CONST', 'MODULE_IN'],
-  ['LED', 'NUM_DISPLAY', 'SEVEN_SEG', 'MODULE_OUT'],
+  ['LED', 'NUM_DISPLAY', 'SEVEN_SEG', 'MODULE_OUT', 'MODULE_INOUT'],
   ['AND', 'OR', 'NAND', 'NOR', 'XOR', 'XNOR'],
   ['NOT', 'BUF', 'TRIBUF', 'TRIINV', 'REDUCE'],
   ['MUX', 'DEMUX', 'DECODER', 'PRIORITY_ENCODER'],
@@ -1433,13 +1456,22 @@ export function buildReplacementGate(
         ? Math.max(2, Math.min(3, oldProps.selectBits))
         : oldProps.selectBits;
   }
-  if (oldProps.value !== undefined && ['TOGGLE', 'CONST', 'MODULE_IN'].includes(newType)) {
+  if (
+    oldProps.value !== undefined &&
+    ['TOGGLE', 'CONST', 'MODULE_IN', 'MODULE_INOUT'].includes(newType)
+  ) {
     nextProps.value = oldProps.value;
   }
-  if (oldProps.portSide !== undefined && ['MODULE_IN', 'MODULE_OUT'].includes(newType)) {
+  if (
+    oldProps.portSide !== undefined &&
+    ['MODULE_IN', 'MODULE_OUT', 'MODULE_INOUT'].includes(newType)
+  ) {
     nextProps.portSide = oldProps.portSide;
   }
-  if (oldProps.portOrder !== undefined && ['MODULE_IN', 'MODULE_OUT'].includes(newType)) {
+  if (
+    oldProps.portOrder !== undefined &&
+    ['MODULE_IN', 'MODULE_OUT', 'MODULE_INOUT'].includes(newType)
+  ) {
     nextProps.portOrder = oldProps.portOrder;
   }
   if (oldProps.hasCarryIn !== undefined && newType === 'ADDER') {
@@ -1470,8 +1502,11 @@ export function buildReplacementGate(
   let nextLabel = oldGate.label;
   if (newType === 'SUBCIRCUIT' && newSubcircuitId && project?.circuits[newSubcircuitId]) {
     nextLabel = project.circuits[newSubcircuitId].name;
-  } else if (!nextLabel && (newType === 'MODULE_IN' || newType === 'MODULE_OUT')) {
-    nextLabel = newType === 'MODULE_IN' ? 'IN' : 'OUT';
+  } else if (
+    !nextLabel &&
+    (newType === 'MODULE_IN' || newType === 'MODULE_OUT' || newType === 'MODULE_INOUT')
+  ) {
+    nextLabel = newType === 'MODULE_IN' ? 'IN' : newType === 'MODULE_INOUT' ? 'IO' : 'OUT';
   } else if (
     oldGate.type === 'SUBCIRCUIT' &&
     newType !== 'SUBCIRCUIT' &&

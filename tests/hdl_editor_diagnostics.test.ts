@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { importVerilogToCircuits } from '../src/core/hdl';
-import { validateHdlSource } from '../src/core/hdlDiagnostics';
+import { importVerilogToCircuits, resynthesizeCircuitFromHdl } from '../src/core/hdl';
+import { findSynthesisIgnoredLines, validateHdlSource } from '../src/core/hdlDiagnostics';
+import type { ProjectDocument } from '../src/core/types';
 import {
   copyCurrentLine,
   cutCurrentLine,
@@ -350,5 +351,106 @@ describe('HDL Static Syntax Diagnostics Validator', () => {
         );
       }
     }
+  });
+});
+
+describe('HDL Synthesis Ignored-Line Retention & Highlighting', () => {
+  it('detects non-synthesizable lines with 1-based line numbers and reasons without deleting them', () => {
+    const src = [
+      '`timescale 1ns/1ps', // L1: ignored directive
+      'module demo (', // L2
+      '  input  logic a,', // L3
+      '  output logic y', // L4
+      ');', // L5
+      '  assign y = a;', // L6: synthesized
+      '  initial begin', // L7: ignored block
+      '    $display("hello");', // L8: ignored
+      '  end', // L9: ignored
+      '  assert (y === a);', // L10: ignored assertion
+      '  task automatic dbg();', // L11: ignored task
+      '    $finish;', // L12: ignored
+      '  endtask', // L13: ignored
+      'endmodule', // L14
+    ].join('\n');
+
+    const ignored = findSynthesisIgnoredLines(src);
+    const ignoredLineSet = new Set(ignored.map((x) => x.line));
+
+    expect(ignoredLineSet.has(1)).toBe(true);
+    expect(ignoredLineSet.has(7)).toBe(true);
+    expect(ignoredLineSet.has(8)).toBe(true);
+    expect(ignoredLineSet.has(9)).toBe(true);
+    expect(ignoredLineSet.has(10)).toBe(true);
+    expect(ignoredLineSet.has(11)).toBe(true);
+    expect(ignoredLineSet.has(12)).toBe(true);
+    expect(ignoredLineSet.has(13)).toBe(true);
+
+    // Synthesizable lines must NOT be marked ignored
+    expect(ignoredLineSet.has(2)).toBe(false);
+    expect(ignoredLineSet.has(6)).toBe(false);
+    expect(ignoredLineSet.has(14)).toBe(false);
+  });
+
+  it('does not flag ROM/RAM memory initialization initial blocks or $clog2 expressions as ignored', () => {
+    const src = [
+      'module rom_demo (',
+      '  input  logic [1:0] addr,',
+      '  output logic [3:0] data',
+      ');',
+      '  localparam W = $clog2(4);',
+      '  logic [3:0] mem [0:3];',
+      '  initial begin',
+      "    mem[0] = 4'hA;",
+      "    mem[1] = 4'h5;",
+      '  end',
+      '  assign data = mem[addr];',
+      'endmodule',
+    ].join('\n');
+
+    const ignored = findSynthesisIgnoredLines(src);
+    const ignoredLineSet = new Set(ignored.map((x) => x.line));
+    expect(ignoredLineSet.has(5)).toBe(false);
+    expect(ignoredLineSet.has(7)).toBe(false);
+    expect(ignoredLineSet.has(8)).toBe(false);
+  });
+
+  it('preserves full source including lines outside module..endmodule during import and in-place re-synthesis', () => {
+    const src = [
+      '`timescale 1ns/1ps',
+      '// Top header comment that must stay',
+      'module keep_all (',
+      '  input  logic a,',
+      '  output logic y',
+      ');',
+      '  assign y = ~a;',
+      '  initial $display("keep me");',
+      'endmodule',
+      '// Trailing note',
+    ].join('\n');
+
+    const imported = importVerilogToCircuits(src);
+    expect(imported.circuits).toHaveLength(1);
+    const c = imported.circuits[0];
+    expect(c.hdlSource).toBe(src);
+
+    const proj: ProjectDocument = {
+      version: 1,
+      name: 'Test',
+      activeCircuitId: c.id,
+      openTabIds: [c.id],
+      circuits: { [c.id]: c },
+      settings: {
+        gridSize: 20,
+        routeMode: 'grid',
+        simMode: 'realtime',
+        clockHz: 1,
+        clockRunning: false,
+        globalSubcircuitDisplay: 'instance',
+      },
+    };
+    const edited = `${src}\n// Extra footer`;
+    const resynth = resynthesizeCircuitFromHdl(c.id, edited, proj);
+    const updated = resynth.circuits.find((x) => x.id === c.id)!;
+    expect(updated.hdlSource).toBe(edited);
   });
 });

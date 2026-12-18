@@ -605,6 +605,7 @@ const GateInspector: React.FC<{
   const supportsBitWidth = [
     'MODULE_IN',
     'MODULE_OUT',
+    'MODULE_INOUT',
     'TOGGLE',
     'CONST',
     'NUM_DISPLAY',
@@ -817,18 +818,27 @@ const GateInspector: React.FC<{
           </div>
         )}
 
-        {(gate.type === 'TOGGLE' || gate.type === 'CONST' || gate.type === 'MODULE_IN') && (
+        {(gate.type === 'TOGGLE' ||
+          gate.type === 'CONST' ||
+          gate.type === 'MODULE_IN' ||
+          gate.type === 'MODULE_INOUT') && (
           <div className="field-row">
-            <label>出力値 (0/1/X/Z/0x..)</label>
+            <label>
+              {gate.type === 'MODULE_INOUT'
+                ? '外部ドライブ値 (Z/0/1/0x..)'
+                : '出力値 (0/1/X/Z/0x..)'}
+            </label>
             <input
-              value={p.value ?? '0'}
+              value={p.value ?? (gate.type === 'MODULE_INOUT' ? 'Z' : '0')}
               onChange={(e) => onUpdate({}, { value: e.target.value })}
-              placeholder="0, 1, X, Z, 0xF"
+              placeholder={gate.type === 'MODULE_INOUT' ? 'Z, 0, 1, 0xF' : '0, 1, X, Z, 0xF'}
             />
           </div>
         )}
 
-        {(gate.type === 'MODULE_IN' || gate.type === 'MODULE_OUT') &&
+        {(gate.type === 'MODULE_IN' ||
+          gate.type === 'MODULE_OUT' ||
+          gate.type === 'MODULE_INOUT') &&
           (() => {
             const sideLabels: Record<PinSide, string> = {
               left: '左 (Left)',
@@ -1243,10 +1253,10 @@ const GateInspector: React.FC<{
               <input
                 type="number"
                 min={1}
-                max={16}
+                max={32}
                 value={p.dataBits ?? 4}
                 onChange={(e) =>
-                  onUpdate({}, { dataBits: Math.max(1, Math.min(16, Number(e.target.value) || 4)) })
+                  onUpdate({}, { dataBits: Math.max(1, Math.min(32, Number(e.target.value) || 4)) })
                 }
               />
             </div>

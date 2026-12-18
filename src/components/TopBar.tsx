@@ -160,7 +160,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Simulation Mode & Clock Controls */}
         <div className="toolbar-group sim-group">
           <button
-            className={`icon-btn ${settings.simMode === 'realtime' ? 'active-green' : 'active-amber'}`}
+            className={`pill-btn sim-mode-btn ${settings.simMode === 'realtime' ? 'active-green' : 'active-amber'}`}
             onClick={onToggleSimMode}
             data-tooltip={
               settings.simMode === 'realtime'
@@ -171,12 +171,15 @@ export const TopBar: React.FC<TopBarProps> = ({
               settings.simMode === 'realtime' ? 'リアルタイム実行モード' : '編集/実行分離モード'
             }
           >
-            <Zap size={15} />
+            <Zap size={14} />
+            <span className="sim-mode-label">
+              {settings.simMode === 'realtime' ? 'リアルタイム' : '編集/実行'}
+            </span>
           </button>
 
           {settings.simMode === 'manual' && (
             <button
-              className={`icon-btn ${manualSimRunning ? 'active-green' : ''}`}
+              className={`pill-btn sim-mode-btn ${manualSimRunning ? 'active-green' : ''}`}
               onClick={onToggleManualRun}
               data-tooltip={
                 manualSimRunning
@@ -185,7 +188,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               }
               aria-label={manualSimRunning ? '実行を停止して編集に戻る' : '実行開始'}
             >
-              {manualSimRunning ? <Pause size={15} /> : <Play size={15} />}
+              {manualSimRunning ? <Pause size={14} /> : <Play size={14} />}
+              <span className="sim-mode-label">{manualSimRunning ? '実行中' : '実行'}</span>
             </button>
           )}
 

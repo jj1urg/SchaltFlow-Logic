@@ -189,13 +189,14 @@ export const VerilogImportModal: React.FC<{
         </div>
         <div className="modal-body">
           <p className="muted-text">
-            1 つまたは複数の <code>.v</code> / <code>.sv</code>{' '}
-            ファイルをまとめて読み込みます（ドラッグ＆ドロップ対応）。別ファイルに定義されたモジュール同士も自動で相互解決し、未定義の外部モジュールのみ仮モジュール
+            1 つまたは複数の <code>.v</code> / <code>.sv</code> / <code>.svh</code>{' '}
+            ファイルをまとめて読み込みます（ドラッグ＆ドロップ対応）。<code>package</code>{' '}
+            専用ファイルやヘッダ定義ファイル・別ファイルに定義されたモジュール同士も自動で相互解決し、未定義の外部モジュールのみ仮モジュール
             (Stub) を生成します。
           </p>
           <div className="modal-actions-inline">
             <label className="pill-btn active-blue">
-              <Upload size={13} /> <span>.v / .sv を選択（複数可）</span>
+              <Upload size={13} /> <span>.v / .sv / .svh を選択（複数可）</span>
               <input
                 type="file"
                 accept=".v,.sv,.vh,.svh,.txt"
@@ -888,9 +889,9 @@ export const MemoryEditorModal: React.FC<{
   onSave: (memoryData: number[]) => void;
 }> = ({ gate, liveRam, onClose, onSave }) => {
   const addrBits = Math.max(1, Math.min(8, gate.props.addrBits ?? 4));
-  const dataBits = Math.max(1, Math.min(16, gate.props.dataBits ?? 4));
+  const dataBits = Math.max(1, Math.min(32, gate.props.dataBits ?? 4));
   const size = 1 << addrBits;
-  const maxVal = (1 << dataBits) - 1;
+  const maxVal = dataBits >= 32 ? 0xffffffff : ((1 << dataBits) - 1) >>> 0;
   const hexDigits = Math.ceil(dataBits / 4);
 
   const [cells, setCells] = useState<number[]>(() => {

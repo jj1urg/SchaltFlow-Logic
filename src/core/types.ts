@@ -21,6 +21,7 @@ export type GateType =
   // I/O & Probes
   | 'MODULE_IN'
   | 'MODULE_OUT'
+  | 'MODULE_INOUT'
   | 'TOGGLE'
   | 'BUTTON'
   | 'CLOCK'
@@ -190,7 +191,7 @@ export interface Wire {
 export interface ModuleSymbolPin {
   portGateId: string;
   name: string;
-  dir: 'in' | 'out';
+  dir: 'in' | 'out' | 'inout';
   side: PinSide;
   order: number;
   bitWidth: number;
@@ -204,7 +205,7 @@ export interface ModuleSymbolConfig {
 
 export interface StubPort {
   name: string;
-  dir: 'in' | 'out';
+  dir: 'in' | 'out' | 'inout';
   bitWidth: number;
 }
 
@@ -314,6 +315,8 @@ export interface SimulationSnapshot {
   ramData: Record<string, number[]>;
   /** Nested snapshots per subcircuit gateId (for live peek-inside rendering!) */
   subSnapshots: Record<string, SimulationSnapshot>;
+  /** Internal driver contribution of each MODULE_INOUT gate (excluding external parent injection) */
+  inoutInternalDrives?: Record<string, LogicValue>;
   /** Number of delta cycles taken to settle (and whether oscillation occurred) */
   iterations: number;
   oscillating: boolean;

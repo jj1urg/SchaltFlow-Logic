@@ -6,6 +6,24 @@
 
 ---
 
+## 2026-12-18 — v0.30-r0.0 SystemVerilog 合成拡張（inout 双方向・配列ポート・enum/struct・動的パートセレクト・32bit RAM/ROM・package/.svh）＆ HDL エディタ改善
+
+### 実施内容
+
+- **TopBar 実行モード文字表示** (`src/components/TopBar.tsx`, `src/styles.css`):
+  - 実行モード切替ボタン（`リアルタイム` / `編集/実行`）および分離モードの `実行` / `実行中` ボタンをアイコン＋短いテキスト表示へ改善し、狭い画面では自動的にアイコンのみへ折りたたむようにしました。
+- **HDL ソース全文保持＆非合成行ハイライト** (`src/core/hdlDiagnostics.ts`, `src/core/hdl.ts`, `src/components/HdlDockPanel.tsx`, `src/styles.css`, `tests/hdl_editor_diagnostics.test.ts`):
+  - 単一モジュール取込・再合成時に `module ... endmodule` 外の記述（`` `timescale ``・`typedef`・コメント等）や非合成記述を削除せず全文保持するようにしました。
+  - `findSynthesisIgnoredLines` により非合成行（`initial`/`final`/`task`/`function`/`assert`/`$display` 等、ROM/RAM 初期化除く）を検出し、エディタ・ビューア上でグレーハイライト＋ガター表示＋診断バーからのジャンプに対応しました。
+- **双方向 `inout` ポート＆外部ドライバ分離解決** (`src/core/{types,catalog,simulator,hdl,debug}.ts`, `src/canvas/renderer.ts`, `src/components/{InspectorPanel,CircuitCanvas,LiveSubcircuitPopup,WatchWaveformPanel}.tsx`, `src/store/useProjectStore.ts`, `src/App.tsx`):
+  - 新ゲート **`MODULE_INOUT`**（両矢印タグ・単独時 `Z/0/1` 切替）を追加し、サブサーキット境界で自ピン出力を除外して外部ドライバを解決する Split-Driver 方式によりエコーバックなしの双方向通信・共有バス・`X (conflict)` 検出および Verilog `inout` 入出力を実現しました。
+- **パック／アンパック配列ポート・`enum` / `struct`・インデックス付きパートセレクト** (`src/core/hdl.ts`, `src/core/hdlDiagnostics.ts`, `tests/hdl_sv_extensions.test.ts`):
+  - パック配列（`[3:0][3:0] a`）・アンパック配列（`a [0:3]` / `a [4]`）ポートを連番ポート `a[0]`..`a[3]` へ展開（`for` 展開・動的 `a[sel]` MUX・フラット結合・サブモジュール引き回し対応）。
+  - `typedef enum`（ビット幅・列挙子定数解決）および `typedef struct [packed]`（フィールド単位ポート展開 `pkt.field`・リテラル `'{...}`・丸ごとバス操作時の `IFACE_BUNDLE` 自動パック／アンパック）に対応しました。
+  - `acc_reg[SHIFT +: OUT_W]` / `[base -: width]` の静的（三項演算子・比較・シフト含む `localparam` 評価対応）および実行時動的ベース（`SHIFTER`＋`SPLITTER` 合成）・左辺パートセレクトに対応しました。
+- **32bit RAM/ROM 推論・`'{default: '0}` 初期化・`package` 専用 `.sv`/`.svh` 対応** (`src/core/{hdl,hdlDiagnostics,simulator,catalog}.ts`, `src/components/{Modals,InspectorPanel}.tsx`):
+  - `RAM`/`ROM` の最大データ幅を 16bit → **32bit** へ拡張し、`logic signed [IN_W-1:0] buf_mem [0:BUF_DEPTH-1] = '{default: '0};` の RAM 推論、および `package` 専用 `.sv` / `.svh`（`` `include ``・`` `define ``・`module ... import pkg::*;`・`localparam` 定数配列からの ROM 推論）に対応しました（実設計 `fir_coeff_pkg.sv` + `fir_tdm.sv` の 64×25 RAM・64×18 ROM 合成＆シミュレーション検証済み）。
+
 ## 2026-12-15 — v0.29-r0.0 HDL 論理合成器による専用 ROM / RAM 素子ブロック自動推論対応
 
 ### 実施内容

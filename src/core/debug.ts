@@ -185,6 +185,7 @@ export function buildPinWatchLabel(gate: GateInstance, pinId: string, pinName?: 
   if (
     gate.type === 'MODULE_IN' ||
     gate.type === 'MODULE_OUT' ||
+    gate.type === 'MODULE_INOUT' ||
     gate.type === 'TOGGLE' ||
     gate.type === 'BUTTON' ||
     gate.type === 'CLOCK' ||

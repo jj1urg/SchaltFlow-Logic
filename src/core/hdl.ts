@@ -246,7 +246,20 @@ export function inspectHdlSourceFile(file: HdlSourceFile): HdlFileInspection {
   const clean = stripCommentsAndDirectives(content);
   const hasModuleEnd =
     /\bmodule\s+\w+/.test(clean) && clean.includes('endmodule') && /\bendmodule\b/.test(clean);
-  if (!hasModuleEnd) {
+  const hasPackageEnd =
+    /\bpackage\s+\w+/.test(clean) && clean.includes('endpackage') && /\bendpackage\b/.test(clean);
+  const hasInterfaceEnd =
+    /\binterface\s+\w+/.test(clean) &&
+    clean.includes('endinterface') &&
+    /\bendinterface\b/.test(clean);
+  const isHeaderExt = /\.(?:svh|vh)$/i.test(file.name.trim());
+  const hasHeaderDecls =
+    !NON_HDL_EXT_RE.test(file.name.trim()) &&
+    (isHeaderExt ||
+      /(?:^|\n)[ \t]*`(?:define|include|ifdef|ifndef)\b/.test(content) ||
+      /\b(?:typedef|localparam|parameter)\b/.test(clean));
+
+  if (!hasModuleEnd && !hasPackageEnd && !hasInterfaceEnd && !hasHeaderDecls) {
     if (NON_HDL_EXT_RE.test(file.name.trim())) {
       return {
         file,
@@ -257,7 +270,7 @@ export function inspectHdlSourceFile(file: HdlSourceFile): HdlFileInspection {
     return {
       file,
       valid: false,
-      reason: 'Verilog/SystemVerilog の module ... endmodule 定義が見つかりません',
+      reason: 'Verilog/SystemVerilog の module / package / ヘッダ定義が見つかりません',
     };
   }
 
@@ -300,8 +313,23 @@ export function inferTopModuleName(files: HdlSourceFile[]): string | null {
 
 interface ParsedPort {
   name: string;
-  dir: 'in' | 'out';
+  /** Visual port label on canvas/symbol (e.g. `a[0]`, `pkt.data`); defaults to `name` */
+  displayLabel?: string;
+  dir: 'in' | 'out' | 'inout';
   bitWidth: number;
+}
+
+interface ParsedPortGroup {
+  groupName: string;
+  kind: 'array' | 'struct';
+  isPacked?: boolean;
+  members: {
+    portName: string;
+    displayLabel: string;
+    dir: 'in' | 'out' | 'inout';
+    bitWidth: number;
+    fieldName?: string;
+  }[];
 }
 
 interface ParsedInst {
@@ -347,10 +375,43 @@ interface ParsedMemory {
   dinExpr?: string;
 }
 
+interface SvEnumType {
+  name: string;
+  bitWidth: number;
+  signed: boolean;
+  members: Map<string, number>;
+}
+
+interface SvStructField {
+  /** Internal flattened suffix (e.g. 'data' or 'hdr__id') */
+  name: string;
+  /** Human-readable dotted path (e.g. 'data' or 'hdr.id') */
+  displayName: string;
+  bitWidth: number;
+  signed: boolean;
+}
+
+interface SvStructType {
+  name: string;
+  fields: SvStructField[];
+  totalWidth: number;
+}
+
+interface ParsedStructBundle {
+  mode: 'pack' | 'unpack';
+  varName: string;
+  busNet: string;
+  structType: SvStructType;
+}
+
 interface ParsedModule {
   name: string;
   params: Map<string, number>;
   ports: ParsedPort[];
+  portGroups?: Map<string, ParsedPortGroup>;
+  arrayDecls?: Map<string, ArrayDeclInfo>;
+  structVars?: Map<string, SvStructType>;
+  structBundles?: ParsedStructBundle[];
   wires: Map<string, number>;
   signedNets: Set<string>;
   assigns: ParsedAssign[];
@@ -506,11 +567,133 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
   for (const [k, v] of params.entries()) {
     s = s.replace(new RegExp(`\\b${k}\\b`, 'g'), String(v));
   }
-  const tokens = s.match(/\d+|[+\-*/()]/g);
+  const tokens = s.match(/\d+|&&|\|\||==|!=|<=|>=|<<|>>|[+\-*/%()?:<>!&|^~]/g);
   if (!tokens || tokens.join('') !== s.replace(/\s+/g, '')) return null;
 
   let pos = 0;
-  const parseExpr = (): number | null => {
+  const parseTernary = (): number | null => {
+    const cond = parseLogOr();
+    if (cond === null) return null;
+    if (tokens[pos] === '?') {
+      pos++;
+      const tVal = parseTernary();
+      if (tVal === null || tokens[pos] !== ':') return null;
+      pos++;
+      const fVal = parseTernary();
+      if (fVal === null) return null;
+      return cond !== 0 ? tVal : fVal;
+    }
+    return cond;
+  };
+  const parseLogOr = (): number | null => {
+    let left = parseLogAnd();
+    if (left === null) return null;
+    while (tokens[pos] === '||') {
+      pos++;
+      const right = parseLogAnd();
+      if (right === null) return null;
+      left = left !== 0 || right !== 0 ? 1 : 0;
+    }
+    return left;
+  };
+  const parseLogAnd = (): number | null => {
+    let left = parseBitOr();
+    if (left === null) return null;
+    while (tokens[pos] === '&&') {
+      pos++;
+      const right = parseBitOr();
+      if (right === null) return null;
+      left = left !== 0 && right !== 0 ? 1 : 0;
+    }
+    return left;
+  };
+  const parseBitOr = (): number | null => {
+    let left = parseBitXor();
+    if (left === null) return null;
+    while (tokens[pos] === '|') {
+      pos++;
+      const right = parseBitXor();
+      if (right === null) return null;
+      left = left | right;
+    }
+    return left;
+  };
+  const parseBitXor = (): number | null => {
+    let left = parseBitAnd();
+    if (left === null) return null;
+    while (tokens[pos] === '^') {
+      pos++;
+      const right = parseBitAnd();
+      if (right === null) return null;
+      left = left ^ right;
+    }
+    return left;
+  };
+  const parseBitAnd = (): number | null => {
+    let left = parseEquality();
+    if (left === null) return null;
+    while (tokens[pos] === '&') {
+      pos++;
+      const right = parseEquality();
+      if (right === null) return null;
+      left = left & right;
+    }
+    return left;
+  };
+  const parseEquality = (): number | null => {
+    let left = parseRelational();
+    if (left === null) return null;
+    while (tokens[pos] === '==' || tokens[pos] === '!=') {
+      const op = tokens[pos++];
+      const right = parseRelational();
+      if (right === null) return null;
+      left = op === '==' ? (left === right ? 1 : 0) : left !== right ? 1 : 0;
+    }
+    return left;
+  };
+  const parseRelational = (): number | null => {
+    let left = parseShift();
+    if (left === null) return null;
+    while (
+      tokens[pos] === '<' ||
+      tokens[pos] === '<=' ||
+      tokens[pos] === '>' ||
+      tokens[pos] === '>='
+    ) {
+      const op = tokens[pos++];
+      const right = parseShift();
+      if (right === null) return null;
+      left =
+        op === '<'
+          ? left < right
+            ? 1
+            : 0
+          : op === '<='
+            ? left <= right
+              ? 1
+              : 0
+            : op === '>'
+              ? left > right
+                ? 1
+                : 0
+              : left >= right
+                ? 1
+                : 0;
+    }
+    return left;
+  };
+  const parseShift = (): number | null => {
+    let left = parseAdd();
+    if (left === null) return null;
+    while (tokens[pos] === '<<' || tokens[pos] === '>>') {
+      const op = tokens[pos++];
+      const right = parseAdd();
+      if (right === null) return null;
+      left = op === '<<' ? left << right : left >> right;
+    }
+    return left;
+  };
+  const parseAdd = (): number | null => {
     let left = parseTerm();
     if (left === null) return null;
     while (pos < tokens.length && (tokens[pos] === '+' || tokens[pos] === '-')) {
@@ -524,33 +707,50 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
   const parseTerm = (): number | null => {
     let left = parseFactor();
     if (left === null) return null;
-    while (pos < tokens.length && (tokens[pos] === '*' || tokens[pos] === '/')) {
+    while (
+      pos < tokens.length &&
+      (tokens[pos] === '*' || tokens[pos] === '/' || tokens[pos] === '%')
+    ) {
       const op = tokens[pos++];
       const right = parseFactor();
-      if (right === null || (op === '/' && right === 0)) return null;
-      left = op === '*' ? left * right : Math.trunc(left / right);
+      if (right === null || ((op === '/' || op === '%') && right === 0)) return null;
+      left = op === '*' ? left * right : op === '/' ? Math.trunc(left / right) : left % right;
     }
     return left;
   };
   const parseFactor = (): number | null => {
     if (tokens[pos] === '(') {
       pos++;
-      const inner = parseExpr();
+      const inner = parseTernary();
       if (tokens[pos] !== ')') return null;
       pos++;
       return inner;
+    }
+    if (tokens[pos] === '+') {
+      pos++;
+      return parseFactor();
     }
     if (tokens[pos] === '-') {
       pos++;
       const inner = parseFactor();
       return inner === null ? null : -inner;
     }
+    if (tokens[pos] === '!') {
+      pos++;
+      const inner = parseFactor();
+      return inner === null ? null : inner === 0 ? 1 : 0;
+    }
+    if (tokens[pos] === '~') {
+      pos++;
+      const inner = parseFactor();
+      return inner === null ? null : ~inner;
+    }
     const tok = tokens[pos++];
     if (!tok || !/^\d+$/.test(tok)) return null;
     return parseInt(tok, 10);
   };
 
-  const val = parseExpr();
+  const val = parseTernary();
   return val !== null && pos === tokens.length && Number.isFinite(val) ? Math.trunc(val) : null;
 }
 
@@ -617,7 +817,7 @@ function parseParamBlock(raw: string | undefined, params: Map<string, number>): 
   if (!raw) return;
   for (const item of splitTopLevel(raw, ',')) {
     const m = item.match(
-      /(?:parameter\s+)?(?:(?:int|integer|logic|bit)\s+)?(?:\[[^\]]+\]\s+)?(\w+)\s*=\s*([^,]+)/,
+      /(?:parameter\s+)?(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?(\w+)\s*=\s*([\s\S]+)/,
     );
     if (m) {
       const val = evalParamExpr(m[2], params);
@@ -853,6 +1053,60 @@ interface ArrayDeclInfo {
   elemWidth: number;
   dims: [number, number][];
   signed: boolean;
+  isPacked?: boolean;
+}
+
+/** Parse one or more `[hi:lo]` or SV size-only `[N]` bracket specs into `[lo, hi]` pairs */
+function parseDimBrackets(
+  str: string | undefined,
+  params: Map<string, number>,
+): [number, number][] {
+  if (!str) return [];
+  const dims: [number, number][] = [];
+  for (const dt of str.matchAll(/\[\s*([^\]]+)\s*\]/g)) {
+    const inner = dt[1].trim();
+    const colonIdx = inner.indexOf(':');
+    if (colonIdx !== -1) {
+      const a = evalParamExpr(inner.slice(0, colonIdx), params);
+      const b = evalParamExpr(inner.slice(colonIdx + 1), params);
+      if (a !== null && b !== null) dims.push([Math.min(a, b), Math.max(a, b)]);
+    } else {
+      const n = evalParamExpr(inner, params);
+      if (n !== null && n >= 1) dims.push([0, n - 1]);
+    }
+  }
+  return dims;
+}
+
+/** Expand a 1D/2D array's index tuples in ascending order (capped at `maxElems` for safety) */
+function enumerateArrayIndices(
+  dims: [number, number][],
+  maxElems = 16,
+): { indices: number[]; truncated: boolean }[] {
+  const result: { indices: number[]; truncated: boolean }[] = [];
+  if (dims.length === 1) {
+    const [lo, hi] = dims[0];
+    for (let i = lo; i <= hi; i++) {
+      if (result.length >= maxElems) {
+        if (result.length > 0) result[result.length - 1].truncated = true;
+        break;
+      }
+      result.push({ indices: [i], truncated: false });
+    }
+  } else if (dims.length >= 2) {
+    const [lo0, hi0] = dims[0];
+    const [lo1, hi1] = dims[1];
+    outer: for (let i = lo0; i <= hi0; i++) {
+      for (let j = lo1; j <= hi1; j++) {
+        if (result.length >= maxElems) {
+          if (result.length > 0) result[result.length - 1].truncated = true;
+          break outer;
+        }
+        result.push({ indices: [i, j], truncated: false });
+      }
+    }
+  }
+  return result;
 }
 
 /** Statically unroll simple compile-time `for` loops inside always_ff / always_comb / initial blocks */
@@ -964,22 +1218,46 @@ function unrollForLoops(
   return out;
 }
 
-/** Flatten constant-indexed unpacked array accesses like `integ_reg[i-1]` or `comb_delay_reg[0][0]` into scalar net names */
+/**
+ * Flatten constant-indexed array accesses (`a[0]`, `m[0][1]`), optional dynamic 1D reads (`a[sel]` -> MUX ternary),
+ * and optional whole packed-array references (`assign flat = a;` -> `{a__3, a__2, a__1, a__0}`).
+ */
 function flattenArrayAccesses(
   text: string,
   arrayDecls: Map<string, ArrayDeclInfo>,
   params: Map<string, number>,
+  options?: { allowDynamicMux?: boolean; allowWholePacked?: boolean },
 ): string {
   if (arrayDecls.size === 0) return text;
+  const allowDynamicMux = options?.allowDynamicMux ?? false;
+  const allowWholePacked = options?.allowWholePacked ?? false;
   let out = text;
   for (const [name, info] of arrayDecls.entries()) {
     const dimCount = info.dims.length;
     if (dimCount === 1) {
+      const [lo, hi] = info.dims[0];
+      const count = hi - lo + 1;
       const re1 = new RegExp(`\\b${name}\\s*\\[([^\\[\\]:]+)\\]`, 'g');
       out = out.replace(re1, (full, e0: string) => {
         const v0 = evalParamExpr(e0, params);
-        return v0 !== null ? `${name}__${v0}` : full;
+        if (v0 !== null) return `${name}__${v0}`;
+        if (allowDynamicMux && count >= 2 && count <= 16) {
+          const idxExpr = e0.trim();
+          let chain = `${name}__${hi}`;
+          for (let k = hi - 1; k >= lo; k--) {
+            chain = `(((${idxExpr}) == ${k}) ? ${name}__${k} : ${chain})`;
+          }
+          return chain;
+        }
+        return full;
       });
+      if (allowWholePacked && info.isPacked && count >= 2 && count <= 16) {
+        // Standalone packed array identifier (not preceded by `.`, not followed by `[` or `(`) -> MSB-first concat
+        const wholeRe = new RegExp(`(?<!\\.)\\b${name}\\b(?!\\s*[\\[(])`, 'g');
+        const elems: string[] = [];
+        for (let k = hi; k >= lo; k--) elems.push(`${name}__${k}`);
+        out = out.replace(wholeRe, `{${elems.join(', ')}}`);
+      }
     } else if (dimCount === 2) {
       const re2 = new RegExp(`\\b${name}\\s*\\[([^\\[\\]:]+)\\]\\s*\\[([^\\[\\]:]+)\\]`, 'g');
       out = out.replace(re2, (full, e0: string, e1: string) => {
@@ -1037,6 +1315,232 @@ function extractRegisterEnable(
   if (guards.length === 0) return { dExpr: cur };
   const enExpr = guards.length === 1 ? guards[0] : guards.map((g) => `(${g})`).join(' && ');
   return { enExpr, dExpr: cur };
+}
+
+/**
+ * Parse `typedef enum ... { ... } name;` and `typedef struct [packed] { ... } name;`
+ * definitions from clean SV source (file/package/module scope) and return source with those
+ * typedef blocks removed so body statement parsing never sees leftover `{ ... }` fragments.
+ */
+function extractSvTypeDefs(
+  code: string,
+  params: Map<string, number>,
+  enumTypes: Map<string, SvEnumType>,
+  structTypes: Map<string, SvStructType>,
+): string {
+  let out = '';
+  let last = 0;
+  const re = /\btypedef\s+(enum|struct)\b/g;
+  let m: RegExpExecArray | null;
+
+  while ((m = re.exec(code)) !== null) {
+    if (m.index < last) continue;
+    const kind = m[1];
+    const openBrace = code.indexOf('{', m.index + m[0].length);
+    if (openBrace === -1) continue;
+
+    // Find matching closing brace
+    let depth = 0;
+    let closeBrace = -1;
+    for (let k = openBrace; k < code.length; k++) {
+      if (code[k] === '{') depth++;
+      else if (code[k] === '}') {
+        depth--;
+        if (depth === 0) {
+          closeBrace = k;
+          break;
+        }
+      }
+    }
+    if (closeBrace === -1) continue;
+
+    const semi = code.indexOf(';', closeBrace + 1);
+    if (semi === -1) continue;
+
+    const headerBetween = code.slice(m.index + m[0].length, openBrace).trim();
+    const braceBody = code.slice(openBrace + 1, closeBrace).trim();
+    const tail = code.slice(closeBrace + 1, semi).trim();
+    const typeNameM = tail.match(/^(\w+)/);
+
+    if (typeNameM) {
+      const typeName = typeNameM[1];
+      if (kind === 'enum') {
+        const isSigned = /\bsigned\b/.test(headerBetween);
+        const wMatch = headerBetween.match(/(\[[^\]]+\])/);
+        const explicitW = wMatch ? parseWidthSpec(wMatch[1], params) : null;
+        const members = new Map<string, number>();
+        let nextVal = 0;
+        let maxVal = 0;
+        for (const rawItem of splitTopLevel(braceBody, ',')) {
+          const item = rawItem.trim();
+          if (!item) continue;
+          const eqIdx = item.indexOf('=');
+          if (eqIdx !== -1) {
+            const mName = item.slice(0, eqIdx).trim();
+            const vExpr = item.slice(eqIdx + 1).trim();
+            const parsedVal = evalParamExpr(vExpr, params) ?? parseConstInt(vExpr);
+            const val = parsedVal !== null ? parsedVal : nextVal;
+            if (/^\w+$/.test(mName)) {
+              members.set(mName, val);
+              params.set(mName, val);
+              if (val > maxVal) maxVal = val;
+              nextVal = val + 1;
+            }
+          } else if (/^\w+$/.test(item)) {
+            members.set(item, nextVal);
+            params.set(item, nextVal);
+            if (nextVal > maxVal) maxVal = nextVal;
+            nextVal++;
+          }
+        }
+        const autoW = Math.max(1, Math.ceil(Math.log2(Math.max(1, maxVal) + 1)));
+        enumTypes.set(typeName, {
+          name: typeName,
+          bitWidth: explicitW ?? autoW,
+          signed: isSigned,
+          members,
+        });
+      } else {
+        // struct [packed]
+        const fields: SvStructField[] = [];
+        for (const rawField of braceBody.split(';')) {
+          const f = rawField.trim();
+          if (!f) continue;
+          const isSigned = /\bsigned\b/.test(f);
+          // Check custom enum/struct field type first: `op_t op` or `hdr_t hdr`
+          const customM = f.match(/^(\w+)\s+([\s\S]+)$/);
+          if (customM && (enumTypes.has(customM[1]) || structTypes.has(customM[1]))) {
+            const tName = customM[1];
+            const names = customM[2]
+              .split(',')
+              .map((s) => s.trim())
+              .filter((s) => /^\w+$/.test(s));
+            if (enumTypes.has(tName)) {
+              const et = enumTypes.get(tName)!;
+              for (const fn of names) {
+                fields.push({
+                  name: fn,
+                  displayName: fn,
+                  bitWidth: et.bitWidth,
+                  signed: et.signed,
+                });
+              }
+            } else {
+              const st = structTypes.get(tName)!;
+              for (const fn of names) {
+                for (const sub of st.fields) {
+                  fields.push({
+                    name: `${fn}__${sub.name}`,
+                    displayName: `${fn}.${sub.displayName}`,
+                    bitWidth: sub.bitWidth,
+                    signed: sub.signed,
+                  });
+                }
+              }
+            }
+            continue;
+          }
+          // Standard logic/bit/reg/wire field: `logic [3:0] data` or `logic valid, ready`
+          const stdM = f.match(
+            /^(?:logic|bit|reg|wire|int|integer|byte|shortint)?\s*(?:(?:signed|unsigned)\s+)*(\[[^\]]+\])?\s*([\s\S]+)$/,
+          );
+          if (stdM) {
+            const w = stdM[1] ? parseWidthSpec(stdM[1], params) : 1;
+            for (const n of stdM[2].split(',')) {
+              const fn = n.trim();
+              if (/^\w+$/.test(fn)) {
+                fields.push({ name: fn, displayName: fn, bitWidth: w, signed: isSigned });
+              }
+            }
+          }
+        }
+        if (fields.length > 0) {
+          const totalWidth = fields.reduce((acc, fl) => acc + fl.bitWidth, 0);
+          structTypes.set(typeName, { name: typeName, fields, totalWidth });
+        }
+      }
+    }
+
+    out += code.slice(last, m.index) + ' ';
+    last = semi + 1;
+    re.lastIndex = last;
+  }
+
+  out += code.slice(last);
+  return out;
+}
+
+/** Rewrite struct member accesses (`pkt.data`, `pkt.hdr.id`) to flattened scalar net names (`pkt__data`, `pkt__hdr__id`) */
+function flattenStructAccesses(text: string, structVars: Map<string, SvStructType>): string {
+  if (structVars.size === 0) return text;
+  let out = text;
+  for (const [varName, st] of structVars.entries()) {
+    // Longest dotted field path first so `a.hdr.id` matches before `a.hdr`
+    const sortedFields = [...st.fields].sort((a, b) => b.displayName.length - a.displayName.length);
+    for (const f of sortedFields) {
+      const escapedPath = f.displayName.replace(/\./g, '\\s*\\.\\s*');
+      const re = new RegExp(`(?<!\\.)\\b${varName}\\s*\\.\\s*${escapedPath}\\b`, 'g');
+      out = out.replace(re, `${varName}__${f.name}`);
+    }
+  }
+  return out;
+}
+
+/** Expand a SystemVerilog struct assignment literal `'{valid: 1'b1, data: x}` or `'{1'b1, x}` */
+function expandStructLiteralAssign(
+  lhsVar: string,
+  rhsStr: string,
+  st: SvStructType,
+): { lhs: string; rhs: string }[] | null {
+  const tr = rhsStr.trim();
+  if (!tr.startsWith("'{") || !tr.endsWith('}')) return null;
+  const inner = tr.slice(2, -1).trim();
+  if (!inner) return null;
+  const items = splitTopLevel(inner, ',');
+  const results: { lhs: string; rhs: string }[] = [];
+  let isNamed = false;
+  for (const it of items) {
+    const colon = it.indexOf(':');
+    if (colon !== -1 && /^\w+(?:\.\w+)*$/.test(it.slice(0, colon).trim())) {
+      isNamed = true;
+      break;
+    }
+  }
+  if (isNamed) {
+    let defaultExpr: string | null = null;
+    const assigned = new Set<string>();
+    for (const rawIt of items) {
+      const it = rawIt.trim();
+      const colon = it.indexOf(':');
+      if (colon === -1) continue;
+      const key = it.slice(0, colon).trim();
+      const val = it.slice(colon + 1).trim();
+      if (key === 'default') {
+        defaultExpr = val;
+        continue;
+      }
+      const field = st.fields.find((f) => f.displayName === key || f.name === key);
+      if (field) {
+        results.push({ lhs: `${lhsVar}__${field.name}`, rhs: val });
+        assigned.add(field.name);
+      }
+    }
+    if (defaultExpr !== null) {
+      for (const f of st.fields) {
+        if (!assigned.has(f.name)) {
+          results.push({ lhs: `${lhsVar}__${f.name}`, rhs: defaultExpr });
+        }
+      }
+    }
+  } else {
+    items.forEach((rawIt, idx) => {
+      const f = st.fields[idx];
+      if (f && rawIt.trim()) {
+        results.push({ lhs: `${lhsVar}__${f.name}`, rhs: rawIt.trim() });
+      }
+    });
+  }
+  return results.length > 0 ? results : null;
 }
 
 /** Strip non-synthesizable blocks (initial, final, task, function, property, sequence, assertions, system tasks) */
@@ -1389,7 +1893,11 @@ function extractAndSynthesizeAlwaysBlocks(
     if (!isClocked) {
       // Combinational always_comb / always @(*) -> synthesize assigns, if/else, case!
       const map = parseProceduralAssignments(expandedInner);
-      for (const [lhs, rhs] of map.entries()) {
+      for (const [lhs, rawRhs] of map.entries()) {
+        const rhs = flattenArrayAccesses(rawRhs, arrayDecls, params, {
+          allowDynamicMux: true,
+          allowWholePacked: true,
+        });
         assigns.push({ lhs, rhs });
       }
       continue;
@@ -1513,6 +2021,93 @@ function extractAndSynthesizeAlwaysBlocks(
   return rest;
 }
 
+interface ConstMemArray {
+  name: string;
+  elemWidth: number;
+  size: number;
+  addrBits: number;
+  signed: boolean;
+  memoryData: number[];
+}
+
+/** Parse a SystemVerilog array literal `'{ v0, v1, ... }`, `'{default: '0}`, or `'{idx: val, default: '1}` into `dataArr` */
+function fillArrayInitLiteral(
+  litInner: string,
+  dataArr: number[],
+  size: number,
+  elemWidth: number,
+  params: Map<string, number>,
+): void {
+  const elems = splitTopLevel(litInner, ',');
+  const keyedEntries: { idx: number; val: number }[] = [];
+  let hasKeyed = false;
+  for (const rawEl of elems) {
+    const el = rawEl.trim();
+    if (!el) continue;
+    const colonIdx = el.indexOf(':');
+    if (colonIdx !== -1) {
+      const key = el.slice(0, colonIdx).trim();
+      const valExpr = el.slice(colonIdx + 1).trim();
+      const parsedVal = parseConstMemValue(valExpr, elemWidth, params);
+      if (key === 'default') {
+        hasKeyed = true;
+        if (parsedVal !== null) {
+          for (let k = 0; k < size; k++) dataArr[k] = parsedVal;
+        }
+        continue;
+      }
+      const keyIdx = evalParamExpr(key, params);
+      if (keyIdx !== null && parsedVal !== null) {
+        hasKeyed = true;
+        keyedEntries.push({ idx: keyIdx, val: parsedVal });
+        continue;
+      }
+    }
+  }
+  if (hasKeyed) {
+    for (const ke of keyedEntries) {
+      if (ke.idx >= 0 && ke.idx < size) dataArr[ke.idx] = ke.val;
+    }
+  } else {
+    elems.forEach((el, idx) => {
+      if (idx >= size) return;
+      const val = parseConstMemValue(el.trim(), elemWidth, params);
+      if (val !== null) dataArr[idx] = val;
+    });
+  }
+}
+
+/** Extract `localparam / parameter` constant ROM arrays (e.g. `localparam logic signed [COEFF_W-1:0] COEFF [0:NUM_TAPS-1] = '{ ... };`) */
+function extractConstMemArrays(
+  code: string,
+  params: Map<string, number>,
+  outMap: Map<string, ConstMemArray>,
+): void {
+  const re =
+    /\b(?:localparam|parameter)\s+(?:(?:logic|bit|reg|wire|int|integer)\s+)?(?:(signed|unsigned)\s+)?(\[[^\]]+\]\s*)?(\w+)\s*\[([^\]]+)\]\s*=\s*'\{([\s\S]*?)\}\s*;/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code)) !== null) {
+    const isSigned = m[1] === 'signed';
+    const elemWidth = m[2] ? parseWidthSpec(m[2].trim(), params) : 32;
+    const name = m[3];
+    const dims = parseDimBrackets(`[${m[4]}]`, params);
+    if (dims.length !== 1 || dims[0][0] !== 0) continue;
+    const size = dims[0][1] + 1;
+    if (size < 2 || size > 256 || elemWidth < 1 || elemWidth > 32) continue;
+    const addrBits = Math.max(1, Math.ceil(Math.log2(size)));
+    const dataArr = Array.from({ length: 1 << addrBits }, () => 0);
+    fillArrayInitLiteral(m[5], dataArr, size, elemWidth, params);
+    outMap.set(name, {
+      name,
+      elemWidth,
+      size,
+      addrBits,
+      signed: isSigned,
+      memoryData: dataArr,
+    });
+  }
+}
+
 /** Parse a compile-time constant integer for ROM/RAM memory initialization (also handles '0 and '1) */
 function parseConstMemValue(
   exprRaw: string,
@@ -1520,13 +2115,13 @@ function parseConstMemValue(
   params: Map<string, number>,
 ): number | null {
   const expr = stripOuterParens(exprRaw);
+  const mask = bitWidth >= 32 ? 0xffffffff : ((1 << bitWidth) - 1) >>> 0;
   const lit = parseVerilogLiteral(expr);
   if (lit?.fillChar === '0') return 0;
-  if (lit?.fillChar === '1') return (1 << bitWidth) - 1;
+  if (lit?.fillChar === '1') return mask;
   const v = parseConstInt(expr, params);
   if (v === null) return null;
-  const mask = (1 << bitWidth) - 1;
-  return v & mask;
+  return (v & mask) >>> 0;
 }
 
 interface ExtractedMemWrite {
@@ -1623,6 +2218,37 @@ function extractMemWritesFromCode(
       continue;
     }
 
+    // `for (...)` reset-clear loop writing constant indices to an inferred RAM: safely skip so RAM inference stays intact
+    if (/^for\s*\(/.test(src.slice(idx))) {
+      const openP = src.indexOf('(', idx);
+      let d = 1;
+      let k = openP + 1;
+      while (k < len && d > 0) {
+        if (src[k] === '(') d++;
+        else if (src[k] === ')') d--;
+        k++;
+      }
+      const forBlk = extractProceduralBody(src, k);
+      if (forBlk) {
+        const unrolledFor = unrollForLoops(src.slice(idx, forBlk.end), params, 0, 256);
+        const onlyMemConstWrites = unrolledFor
+          .split(';')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .every((s) => {
+            const m = s.match(/^(\w+)\s*\[([^\]]+)\]\s*(?:<=|=(?!=))/);
+            return Boolean(m && memNames.has(m[1]));
+          });
+        if (onlyMemConstWrites) {
+          idx = forBlk.end;
+          continue;
+        }
+        kept += `${src.slice(idx, forBlk.end)}\n`;
+        idx = forBlk.end;
+        continue;
+      }
+    }
+
     // `case ... endcase` — preserve verbatim
     if (/^(?:unique\s+|priority\s+)?case[xz]?\b/.test(src.slice(idx))) {
       const endCaseIdx = src.indexOf('endcase', idx);
@@ -1699,73 +2325,340 @@ function extractInitialMemoryContents(
   }
 }
 
-function parseModules(source: string, warnings: string[]): ParsedModule[] {
-  const clean = stripCommentsAndDirectives(source);
+function parseModules(
+  source: string,
+  warnings: string[],
+  sharedEnums?: Map<string, SvEnumType>,
+  sharedStructs?: Map<string, SvStructType>,
+  sharedParams?: Map<string, number>,
+  knownPackages?: Set<string>,
+  sharedConstArrays?: Map<string, ConstMemArray>,
+): ParsedModule[] {
+  let cleanRaw = stripCommentsAndDirectives(source);
+  const pkgSet = new Set<string>(knownPackages);
+  for (const pm of cleanRaw.matchAll(/\bpackage\s+(\w+)\b/g)) pkgSet.add(pm[1]);
+  for (const im of cleanRaw.matchAll(/\bimport\s+(\w+)\s*::/g)) pkgSet.add(im[1]);
+  for (const pkg of pkgSet) {
+    cleanRaw = cleanRaw.replace(new RegExp(`(?<!\\bimport\\s+)\\b${pkg}\\s*::\\s*`, 'g'), '');
+  }
+  const fileParams = new Map<string, number>(sharedParams);
+  const fileEnums = new Map<string, SvEnumType>(sharedEnums);
+  const fileStructs = new Map<string, SvStructType>(sharedStructs);
+  const fileConstArrays = new Map<string, ConstMemArray>(sharedConstArrays);
+  // Pre-scan top-level / package-level parameter/localparam definitions & constant ROM arrays in this file
+  {
+    const topParamRe =
+      /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?([^;]+);/g;
+    const withoutModules = cleanRaw.replace(/\bmodule\b[\s\S]*?\bendmodule\b/g, ' ');
+    let tpm: RegExpExecArray | null;
+    while ((tpm = topParamRe.exec(withoutModules)) !== null) {
+      for (const entry of splitTopLevel(tpm[1], ',')) {
+        const eqIdx = findTopLevelAssignEq(entry);
+        if (eqIdx === -1) continue;
+        const pName = entry.slice(0, eqIdx).trim();
+        const pExpr = entry.slice(eqIdx + 1).trim();
+        if (!/^\w+$/.test(pName)) continue;
+        const val = evalParamExpr(pExpr, fileParams);
+        if (val !== null) fileParams.set(pName, val);
+      }
+    }
+    extractConstMemArrays(withoutModules, fileParams, fileConstArrays);
+  }
+  const clean = extractSvTypeDefs(cleanRaw, fileParams, fileEnums, fileStructs);
   const modules: ParsedModule[] = [];
-  // Port list `(...)` is OPTIONAL so portless testbench modules like `module tb; ... endmodule` work!
+  // Port list `(...)` and header `import pkg::*;` are OPTIONAL so both SV package-importing modules and portless TBs work!
   const modRegex =
-    /\bmodule\s+(\w+)\s*(?:#\s*\(([\s\S]*?)\)\s*)?(?:\(([\s\S]*?)\)\s*)?;([\s\S]*?)\bendmodule\b/g;
+    /\bmodule\s+(\w+)\s*(?:import\s+[\s\S]*?;\s*)*(?:#\s*\(([\s\S]*?)\)\s*)?(?:\(([\s\S]*?)\)\s*)?;([\s\S]*?)\bendmodule\b/g;
 
   let m: RegExpExecArray | null;
   while ((m = modRegex.exec(clean)) !== null) {
     const modName = m[1];
     const paramHeaderRaw = m[2];
     const headerPortsRaw = (m[3] ?? '').trim();
-    const rawBody = m[4];
+    const rawBodyOriginal = m[4];
 
-    const params = new Map<string, number>();
+    const params = new Map<string, number>(fileParams);
+    for (const et of fileEnums.values()) {
+      for (const [k, v] of et.members.entries()) params.set(k, v);
+    }
     parseParamBlock(paramHeaderRaw, params);
 
-    // Pre-scan body parameter / localparam declarations (including `signed` / `unsigned`)
+    const enumTypes = new Map<string, SvEnumType>(fileEnums);
+    const structTypes = new Map<string, SvStructType>(fileStructs);
+    const rawBody = extractSvTypeDefs(rawBodyOriginal, params, enumTypes, structTypes);
+
+    // Pre-scan body parameter / localparam declarations (including comma-separated lists & `signed` / `unsigned`)
     const paramBodyRegex =
-      /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?(\w+)\s*=\s*([^;]+);/g;
+      /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?([^;]+);/g;
     let pm: RegExpExecArray | null;
     while ((pm = paramBodyRegex.exec(rawBody)) !== null) {
-      const val = evalParamExpr(pm[2], params);
-      if (val !== null) params.set(pm[1], val);
+      for (const entry of splitTopLevel(pm[1], ',')) {
+        const eqIdx = findTopLevelAssignEq(entry);
+        if (eqIdx === -1) continue;
+        const pName = entry.slice(0, eqIdx).trim();
+        const pExpr = entry.slice(eqIdx + 1).trim();
+        if (!/^\w+$/.test(pName)) continue;
+        const val = evalParamExpr(pExpr, params);
+        if (val !== null) params.set(pName, val);
+      }
     }
 
     const portMap = new Map<string, ParsedPort>();
+    const portGroups = new Map<string, ParsedPortGroup>();
     const wires = new Map<string, number>();
     const signedNets = new Set<string>();
     const arrayDecls = new Map<string, ArrayDeclInfo>();
+    const structVars = new Map<string, SvStructType>();
+    const structBundles: ParsedStructBundle[] = [];
+    const packedBundleByVar = new Map<string, string>();
+    const unpackedBundleByVar = new Map<string, string>();
     const assigns: ParsedAssign[] = [];
     const ffs: ParsedFF[] = [];
     const latches: ParsedLatch[] = [];
 
-    // Parse ANSI port declarations inside header: input logic [3:0] a, b, output logic y
+    const ensureStructPackNet = (varName: string): string => {
+      // If `varName` was itself driven by an unpack bundle, reuse its bundled bus net directly!
+      const unpackedBus = unpackedBundleByVar.get(varName);
+      if (unpackedBus) return unpackedBus;
+      const existing = packedBundleByVar.get(varName);
+      if (existing) return existing;
+      const st = structVars.get(varName)!;
+      const busNet = `__bundle_${varName}`;
+      packedBundleByVar.set(varName, busNet);
+      wires.set(busNet, st.totalWidth);
+      structBundles.push({ mode: 'pack', varName, busNet, structType: st });
+      return busNet;
+    };
+
+    const rewriteWholeStructRefs = (expr: string): string => {
+      if (structVars.size === 0) return expr;
+      let res = flattenStructAccesses(expr, structVars);
+      for (const varName of structVars.keys()) {
+        const wholeRe = new RegExp(`(?<!\\.)\\b${varName}\\b(?!\\s*[.\\[(])`, 'g');
+        if (wholeRe.test(res)) {
+          const busNet = ensureStructPackNet(varName);
+          res = res.replace(new RegExp(`(?<!\\.)\\b${varName}\\b(?!\\s*[.\\[(])`, 'g'), busNet);
+        }
+      }
+      return res;
+    };
+
+    const emitStructAssign = (rawLhs: string, rawRhs: string): boolean => {
+      const lhsSt = structVars.get(rawLhs);
+      if (!lhsSt) return false;
+
+      // 1. Struct literal `'{...}` -> direct per-field assignments
+      const litExp = expandStructLiteralAssign(rawLhs, rawRhs, lhsSt);
+      if (litExp) {
+        for (const item of litExp) {
+          const rhsFlat = flattenArrayAccesses(
+            rewriteWholeStructRefs(item.rhs),
+            arrayDecls,
+            params,
+            { allowDynamicMux: true, allowWholePacked: true },
+          );
+          assigns.push({ lhs: item.lhs, rhs: rhsFlat });
+        }
+        return true;
+      }
+
+      // 2. Direct struct-to-struct copy `assign dst = src;` -> clean per-field copy
+      const rhsSt = structVars.get(rawRhs);
+      if (rhsSt && rhsSt.name === lhsSt.name) {
+        for (const f of lhsSt.fields) {
+          assigns.push({ lhs: `${rawLhs}__${f.name}`, rhs: `${rawRhs}__${f.name}` });
+        }
+        return true;
+      }
+
+      // 3. Bundled struct expression (e.g. `sel ? b : a` or flat vector `raw_bus`) -> IFACE_BUNDLE unpack!
+      const rhsBundled = flattenArrayAccesses(rewriteWholeStructRefs(rawRhs), arrayDecls, params, {
+        allowDynamicMux: true,
+        allowWholePacked: true,
+      });
+      const busNet = `__unbundle_${rawLhs}`;
+      wires.set(busNet, lhsSt.totalWidth);
+      unpackedBundleByVar.set(rawLhs, busNet);
+      assigns.push({ lhs: busNet, rhs: rhsBundled });
+      structBundles.push({ mode: 'unpack', varName: rawLhs, busNet, structType: lhsSt });
+      return true;
+    };
+
+    const registerStructPort = (
+      dir: 'in' | 'out' | 'inout',
+      st: SvStructType,
+      portName: string,
+    ) => {
+      structVars.set(portName, st);
+      const members: ParsedPortGroup['members'] = [];
+      for (const f of st.fields) {
+        const elemNet = `${portName}__${f.name}`;
+        const displayLabel = `${portName}.${f.displayName}`;
+        portMap.set(elemNet, {
+          name: elemNet,
+          displayLabel,
+          dir,
+          bitWidth: f.bitWidth,
+        });
+        if (f.signed) signedNets.add(elemNet);
+        members.push({
+          portName: elemNet,
+          displayLabel,
+          dir,
+          bitWidth: f.bitWidth,
+          fieldName: f.name,
+        });
+      }
+      portGroups.set(portName, {
+        groupName: portName,
+        kind: 'struct',
+        isPacked: true,
+        members,
+      });
+    };
+
+    const registerPortDecl = (
+      dir: 'in' | 'out' | 'inout',
+      packedBracketsStr: string | undefined,
+      portName: string,
+      unpackedBracketsStr: string | undefined,
+      isSigned: boolean,
+    ) => {
+      const packedTokens = [...(packedBracketsStr ?? '').matchAll(/\[[^\]]+\]/g)].map((x) => x[0]);
+      const unpackedDims = parseDimBrackets(unpackedBracketsStr, params);
+      const hasPackedArray = packedTokens.length >= 2;
+
+      if (unpackedDims.length > 0 || hasPackedArray) {
+        const elemWidth =
+          packedTokens.length >= 1
+            ? parseWidthSpec(packedTokens[packedTokens.length - 1], params)
+            : 1;
+        const packedArrayDims = hasPackedArray
+          ? parseDimBrackets(packedTokens.slice(0, -1).join(''), params)
+          : [];
+        const dims: [number, number][] = [...unpackedDims, ...packedArrayDims].slice(0, 2);
+        const isPacked = unpackedDims.length === 0 && hasPackedArray;
+        arrayDecls.set(portName, { elemWidth, dims, signed: isSigned, isPacked });
+
+        const enumerated = enumerateArrayIndices(dims, 16);
+        if (enumerated.some((e) => e.truncated)) {
+          warnings.push(
+            `[${modName}] 配列ポート "${portName}" の要素数が上限 (16) を超えたため先頭 16 要素のみ展開しました。`,
+          );
+        }
+        const members: ParsedPortGroup['members'] = [];
+        for (const item of enumerated) {
+          const suffix = item.indices.join('__');
+          const labelSuffix = item.indices.map((idx) => `[${idx}]`).join('');
+          const elemNet = `${portName}__${suffix}`;
+          const displayLabel = `${portName}${labelSuffix}`;
+          portMap.set(elemNet, {
+            name: elemNet,
+            displayLabel,
+            dir,
+            bitWidth: elemWidth,
+          });
+          if (isSigned) signedNets.add(elemNet);
+          members.push({
+            portName: elemNet,
+            displayLabel,
+            dir,
+            bitWidth: elemWidth,
+          });
+        }
+        portGroups.set(portName, {
+          groupName: portName,
+          kind: 'array',
+          isPacked,
+          members,
+        });
+      } else {
+        const width = packedTokens.length === 1 ? parseWidthSpec(packedTokens[0], params) : 1;
+        portMap.set(portName, { name: portName, dir, bitWidth: width });
+        if (isSigned) signedNets.add(portName);
+      }
+    };
+
+    // Parse ANSI port declarations inside header (supports scalar, vector, enum, struct, packed arrays `[3:0][7:0] a`, unpacked arrays `a [0:3]` / `a [4]`)
     if (headerPortsRaw) {
       const parts = splitTopLevel(headerPortsRaw, ',');
-      let curDir: 'in' | 'out' | null = null;
-      let curWidth = 1;
+      let curDir: 'in' | 'out' | 'inout' | null = null;
+      let curPackedStr = '';
       let curSigned = false;
+      let curCustomType: string | null = null;
       for (const rawPart of parts) {
         const partNoInit = rawPart.replace(/\s*=[\s\S]*$/, '').trim();
         if (!partNoInit) continue;
         const dirMatch = partNoInit.match(/^(input|output|inout)\b/);
+        let rest = partNoInit;
         if (dirMatch) {
-          curDir = dirMatch[1] === 'output' ? 'out' : 'in';
+          curDir = dirMatch[1] === 'output' ? 'out' : dirMatch[1] === 'inout' ? 'inout' : 'in';
           curSigned = /\bsigned\b/.test(partNoInit);
-          const wMatch = partNoInit.match(/(\[[^\]]+\])/);
-          curWidth = wMatch ? parseWidthSpec(wMatch[1], params) : 1;
-          const nameMatch = partNoInit.match(/(\w+)\s*$/);
-          if (nameMatch) {
-            portMap.set(nameMatch[1], { name: nameMatch[1], dir: curDir, bitWidth: curWidth });
-            if (curSigned) signedNets.add(nameMatch[1]);
+          curPackedStr = '';
+          curCustomType = null;
+          rest = partNoInit.slice(dirMatch[0].length).trim();
+        } else if (/\bsigned\b/.test(partNoInit)) {
+          curSigned = true;
+        }
+        // Strip type qualifiers (`wire`, `reg`, `logic`, `bit`, `signed`, `unsigned`)
+        rest = rest.replace(/^(?:(?:wire|reg|logic|bit|signed|unsigned)\s+)+/, '').trim();
+
+        // Check custom typedef enum / struct port type: `state_t st` or `pkt_t a`
+        const customPortM = rest.match(/^(\w+)\s+(\w+)\s*((?:\[[^\]]+\]\s*)*)$/);
+        if (customPortM && (enumTypes.has(customPortM[1]) || structTypes.has(customPortM[1]))) {
+          curCustomType = customPortM[1];
+          const pName = customPortM[2];
+          const unpacked = customPortM[3].trim();
+          const et = enumTypes.get(curCustomType);
+          const st = structTypes.get(curCustomType);
+          if (et) {
+            registerPortDecl(
+              curDir ?? 'in',
+              et.bitWidth > 1 ? `[${et.bitWidth - 1}:0]` : '',
+              pName,
+              unpacked,
+              et.signed || curSigned,
+            );
+          } else if (st) {
+            registerStructPort(curDir ?? 'in', st, pName);
           }
-        } else {
-          if (/\bsigned\b/.test(partNoInit)) curSigned = true;
-          const wMatch = partNoInit.match(/(\[[^\]]+\])/);
-          if (wMatch) curWidth = parseWidthSpec(wMatch[1], params);
-          const nameMatch = partNoInit.match(/(\w+)\s*$/);
-          if (nameMatch) {
-            portMap.set(nameMatch[1], {
-              name: nameMatch[1],
-              dir: curDir ?? 'in',
-              bitWidth: curWidth,
-            });
-            if (curSigned) signedNets.add(nameMatch[1]);
+          continue;
+        }
+
+        // Continuation of comma-separated custom type ports (e.g. `input pkt_t a, b`)
+        if (curCustomType && /^\w+$/.test(rest)) {
+          const et = enumTypes.get(curCustomType);
+          const st = structTypes.get(curCustomType);
+          if (et) {
+            registerPortDecl(
+              curDir ?? 'in',
+              et.bitWidth > 1 ? `[${et.bitWidth - 1}:0]` : '',
+              rest,
+              '',
+              et.signed || curSigned,
+            );
+            continue;
           }
+          if (st) {
+            registerStructPort(curDir ?? 'in', st, rest);
+            continue;
+          }
+        }
+
+        // Match optional packed dims before name, name, and optional unpacked dims after name
+        const declM = rest.match(/^((?:\[[^\]]+\]\s*)*)(\w+)\s*((?:\[[^\]]+\]\s*)*)$/);
+        if (declM) {
+          const packedPart = declM[1].trim();
+          const portName = declM[2];
+          const unpackedPart = declM[3].trim();
+          if (packedPart) curPackedStr = packedPart;
+          registerPortDecl(
+            curDir ?? 'in',
+            packedPart || curPackedStr,
+            portName,
+            unpackedPart,
+            curSigned,
+          );
         }
       }
     }
@@ -1819,20 +2712,15 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
             allScannedArrays.set(arrName, { elemWidth, dims, signed: isSigned });
             if (dims.length === 1 && dims[0][0] === 0) {
               const size = dims[0][1] + 1;
-              if (size >= 2 && size <= 256 && elemWidth >= 1 && elemWidth <= 16) {
+              if (size >= 2 && size <= 256 && elemWidth >= 1 && elemWidth <= 32) {
                 const addrBits = Math.max(1, Math.ceil(Math.log2(size)));
                 candidateMems.set(arrName, { elemWidth, size, addrBits, signed: isSigned });
                 const dataArr = Array.from({ length: 1 << addrBits }, () => 0);
-                // Parse inline SystemVerilog array literal `'{ v0, v1, ... }`
+                // Parse inline SystemVerilog array literal `'{ v0, v1, ... }`, `'{default: '0}`, or `'{idx: val, default: '1}`
                 if (initPart) {
                   const litM = initPart.match(/^'\{([\s\S]*)\}$/);
                   if (litM) {
-                    const elems = splitTopLevel(litM[1], ',');
-                    elems.forEach((el, idx) => {
-                      if (idx >= size) return;
-                      const val = parseConstMemValue(el.trim(), elemWidth, params);
-                      if (val !== null) dataArr[idx] = val;
-                    });
+                    fillArrayInitLiteral(litM[1], dataArr, size, elemWidth, params);
                     inlineInitDeclRanges.push({
                       start: pd.index,
                       end: pd.index + pd[0].length,
@@ -1848,6 +2736,21 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
           wires.set(tr, elemWidth);
           if (isSigned) signedNets.add(tr);
         }
+      }
+    }
+
+    // Also register package-level & module-local `localparam` constant ROM arrays (e.g. `COEFF[tap_cnt]`)
+    const modConstArrays = new Map<string, ConstMemArray>(fileConstArrays);
+    extractConstMemArrays(rawBody, params, modConstArrays);
+    for (const [arrName, ca] of modConstArrays.entries()) {
+      if (!candidateMems.has(arrName) && new RegExp(`\\b${arrName}\\s*\\[`).test(synthBody)) {
+        candidateMems.set(arrName, {
+          elemWidth: ca.elemWidth,
+          size: ca.size,
+          addrBits: ca.addrBits,
+          signed: ca.signed,
+        });
+        memInitMap.set(arrName, [...ca.memoryData]);
       }
     }
 
@@ -2110,6 +3013,29 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
       }
     }
 
+    // Pre-scan body struct variable declarations so `always_comb` / `always_ff` blocks can reference `var.field`!
+    if (structTypes.size > 0) {
+      for (const [tName, st] of structTypes.entries()) {
+        const svVarRe = new RegExp(`\\b${tName}\\s+([^;]+);`, 'g');
+        let vm: RegExpExecArray | null;
+        while ((vm = svVarRe.exec(synthBody)) !== null) {
+          for (const item of splitTopLevel(vm[1], ',')) {
+            const vName = item.split('=')[0].trim();
+            if (/^\w+$/.test(vName) && !structVars.has(vName)) {
+              structVars.set(vName, st);
+              for (const f of st.fields) {
+                wires.set(`${vName}__${f.name}`, f.bitWidth);
+                if (f.signed) signedNets.add(`${vName}__${f.name}`);
+              }
+            }
+          }
+        }
+      }
+      if (structVars.size > 0) {
+        synthBody = flattenStructAccesses(synthBody, structVars);
+      }
+    }
+
     // 2. Extract & synthesize always_comb / always / always_ff / always_latch blocks
     const body = extractAndSynthesizeAlwaysBlocks(
       synthBody,
@@ -2132,19 +3058,56 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
     for (const stmt of statements) {
       if (/^(?:parameter|localparam|generate|endgenerate)\b/.test(stmt)) continue;
 
-      // Non-ANSI port declarations in body
+      // Non-ANSI port declarations in body (supports packed & unpacked array ports)
       const ioDecl = stmt.match(
-        /^(input|output|inout)\s+(?:(?:wire|reg|logic|bit|signed|unsigned)\s+)*(\[[^\]]+\])?\s*(.+)$/,
+        /^(input|output|inout)\s+(?:(?:wire|reg|logic|bit|signed|unsigned)\s+)*((?:\[[^\]]+\]\s*)*)([\s\S]+)$/,
       );
       if (ioDecl) {
-        const dir: 'in' | 'out' = ioDecl[1] === 'output' ? 'out' : 'in';
+        const dir: 'in' | 'out' | 'inout' =
+          ioDecl[1] === 'output' ? 'out' : ioDecl[1] === 'inout' ? 'inout' : 'in';
         const isSigned = /\bsigned\b/.test(stmt);
-        const width = parseWidthSpec(ioDecl[2], params);
-        for (const n of ioDecl[3].split(',')) {
-          const name = n.trim().split(/\s+/).pop();
-          if (name && /^\w+$/.test(name)) {
-            portMap.set(name, { name, dir, bitWidth: width });
-            if (isSigned) signedNets.add(name);
+        const packedStr = ioDecl[2].trim();
+        for (const n of splitTopLevel(ioDecl[3], ',')) {
+          const nm = n.trim().match(/^(\w+)\s*((?:\[[^\]]+\]\s*)*)$/);
+          if (nm) {
+            registerPortDecl(dir, packedStr, nm[1], nm[2].trim(), isSigned);
+          }
+        }
+        continue;
+      }
+
+      // Custom typedef enum / struct variable declarations in body: `state_t next_st;` / `pkt_t tmp;`
+      const customVarM = stmt.match(/^(\w+)\s+([\s\S]+)$/);
+      if (customVarM && (enumTypes.has(customVarM[1]) || structTypes.has(customVarM[1]))) {
+        const tName = customVarM[1];
+        const et = enumTypes.get(tName);
+        const st = structTypes.get(tName);
+        for (const n of splitTopLevel(customVarM[2], ',')) {
+          const trimmed = n.trim();
+          const eqIdx = findTopLevelAssignEq(trimmed);
+          const varName = (eqIdx !== -1 ? trimmed.slice(0, eqIdx) : trimmed).trim();
+          const initRhs = eqIdx !== -1 ? trimmed.slice(eqIdx + 1).trim() : null;
+          if (!/^\w+$/.test(varName)) continue;
+          if (et) {
+            wires.set(varName, et.bitWidth);
+            if (et.signed) signedNets.add(varName);
+            if (initRhs) {
+              assigns.push({
+                lhs: varName,
+                rhs: flattenArrayAccesses(rewriteWholeStructRefs(initRhs), arrayDecls, params, {
+                  allowDynamicMux: true,
+                  allowWholePacked: true,
+                }),
+              });
+            }
+          } else if (st) {
+            structVars.set(varName, st);
+            for (const f of st.fields) {
+              const fNet = `${varName}__${f.name}`;
+              wires.set(fNet, f.bitWidth);
+              if (f.signed) signedNets.add(fNet);
+            }
+            if (initRhs) emitStructAssign(varName, initRhs);
           }
         }
         continue;
@@ -2184,8 +3147,52 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
         for (const item of splitTopLevel(assignHead[1], ',')) {
           const eqIdx = findTopLevelAssignEq(item);
           if (eqIdx !== -1) {
-            const lhs = flattenArrayAccesses(item.slice(0, eqIdx).trim(), arrayDecls, params);
-            const rhs = flattenArrayAccesses(item.slice(eqIdx + 1).trim(), arrayDecls, params);
+            const rawLhs = item.slice(0, eqIdx).trim();
+            const rawRhs = item.slice(eqIdx + 1).trim();
+            if (emitStructAssign(rawLhs, rawRhs)) continue;
+            const lhsArr = arrayDecls.get(rawLhs);
+            if (lhsArr && lhsArr.dims.length === 1) {
+              const [lo, hi] = lhsArr.dims[0];
+              const rhsArr = arrayDecls.get(rawRhs);
+              if (rhsArr && rhsArr.dims.length === 1) {
+                const [rlo] = rhsArr.dims[0];
+                for (let k = lo; k <= hi; k++) {
+                  assigns.push({ lhs: `${rawLhs}__${k}`, rhs: `${rawRhs}__${rlo + (k - lo)}` });
+                }
+              } else if (lhsArr.isPacked) {
+                const rhsFlat = flattenArrayAccesses(
+                  rewriteWholeStructRefs(rawRhs),
+                  arrayDecls,
+                  params,
+                  {
+                    allowDynamicMux: true,
+                    allowWholePacked: true,
+                  },
+                );
+                const w = lhsArr.elemWidth;
+                for (let k = lo; k <= hi; k++) {
+                  const base = (k - lo) * w;
+                  assigns.push({
+                    lhs: `${rawLhs}__${k}`,
+                    rhs: `(${rhsFlat})[${base + w - 1}:${base}]`,
+                  });
+                }
+              }
+              continue;
+            }
+            const lhs = flattenArrayAccesses(
+              flattenStructAccesses(rawLhs, structVars),
+              arrayDecls,
+              params,
+              {
+                allowDynamicMux: false,
+                allowWholePacked: false,
+              },
+            );
+            const rhs = flattenArrayAccesses(rewriteWholeStructRefs(rawRhs), arrayDecls, params, {
+              allowDynamicMux: true,
+              allowWholePacked: true,
+            });
             if (lhs && rhs) assigns.push({ lhs, rhs });
           }
         }
@@ -2254,6 +3261,10 @@ function parseModules(source: string, warnings: string[]): ParsedModule[] {
       name: modName,
       params,
       ports: Array.from(portMap.values()),
+      portGroups,
+      arrayDecls,
+      structVars,
+      structBundles,
       wires,
       signedNets,
       assigns,
@@ -2478,13 +3489,13 @@ function findTopLevelTernary(expr: string): { qIdx: number; cIdx: number } | nul
   return null;
 }
 
-/** Parse a bit-select `sig[idx]`, part-select `sig[hi:lo]`, or indexed part-select `sig[base -: width]` / `sig[base +: width]` */
+/** Parse a bit-select `sig[idx]`, part-select `sig[hi:lo]`, or constant indexed part-select `sig[base -: width]` / `sig[base +: width]` */
 function parseSliceExpr(
   exprRaw: string,
   params: Map<string, number>,
 ): { base: string; hi: number; lo: number } | null {
   const s = exprRaw.trim();
-  const indexed = s.match(/^(\w+)\[\s*([^\]]+?)\s*([+-]):\s*([^\]]+?)\s*\]$/);
+  const indexed = s.match(/^(\w+)\s*\[\s*([^\]]+?)\s*([+-]):\s*([^\]]+?)\s*\]$/);
   if (indexed) {
     const baseIdx = evalParamExpr(indexed[2], params);
     const width = evalParamExpr(indexed[4], params);
@@ -2494,12 +3505,30 @@ function parseSliceExpr(
     if (hi < 0 || lo < 0) return null;
     return hi >= lo ? { base: indexed[1], hi, lo } : { base: indexed[1], hi: lo, lo: hi };
   }
-  const m = s.match(/^(\w+)\[\s*([^:\]]+?)(?:\s*:\s*([^\]]+?))?\s*\]$/);
+  const m = s.match(/^(\w+)\s*\[\s*([^:\]]+?)(?:\s*:\s*([^\]]+?))?\s*\]$/);
   if (!m) return null;
   const hi = evalParamExpr(m[2], params);
   const lo = m[3] !== undefined ? evalParamExpr(m[3], params) : hi;
   if (hi === null || lo === null || hi < 0 || lo < 0) return null;
   return hi >= lo ? { base: m[1], hi, lo } : { base: m[1], hi: lo, lo: hi };
+}
+
+/** Parse a runtime dynamic-base indexed part-select `sig[dynBase +: constWidth]` or `sig[dynBase -: constWidth]` */
+function parseDynamicIndexedPartSelect(
+  exprRaw: string,
+  params: Map<string, number>,
+): { base: string; baseIdxExpr: string; dir: '+' | '-'; width: number } | null {
+  const s = exprRaw.trim();
+  const m = s.match(/^(\w+)\s*\[\s*([^\]]+?)\s*([+-]):\s*([^\]]+?)\s*\]$/);
+  if (!m) return null;
+  const width = evalParamExpr(m[4], params);
+  if (width === null || width <= 0) return null;
+  return {
+    base: m[1],
+    baseIdxExpr: m[2].trim(),
+    dir: m[3] === '-' ? '-' : '+',
+    width,
+  };
 }
 
 /** Expand replication `{N{a, b}}` and split concatenation `{a, b, ...}` into MSB-first element expressions */
@@ -2562,6 +3591,8 @@ function inferExprWidth(
   if (params) {
     const sl = parseSliceExpr(expr, params);
     if (sl) return sl.hi - sl.lo + 1;
+    const dynSl = parseDynamicIndexedPartSelect(expr, params);
+    if (dynSl) return dynSl.width;
     if (hasOuterWrappingBraces(expr)) {
       const items = expandConcatItems(expr, params);
       if (items.length > 0) {
@@ -3077,10 +4108,22 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
     }
   }
 
-  // Bit-select or part-select `sig[idx]` / `sig[hi:lo]` / `sig[base -: w]` -> synthesize SPLITTER!
+  // Bit-select or part-select `sig[idx]` / `sig[hi:lo]` / `sig[base +: w]` / `sig[base -: w]` -> synthesize SPLITTER!
   const slice = parseSliceExpr(expr, ctx.params);
   if (slice) {
     return memo(synthesizeSlice(slice.base, slice.hi, slice.lo, ctx));
+  }
+
+  // Runtime dynamic-base indexed part-select `sig[shift +: W]` / `sig[shift -: W]` -> SHIFTER (shr) + SPLITTER!
+  const dynSlice = parseDynamicIndexedPartSelect(expr, ctx.params);
+  if (dynSlice) {
+    const baseW = Math.max(ctx.netWidths.get(dynSlice.base) ?? dynSlice.width, dynSlice.width);
+    const shiftExpr =
+      dynSlice.dir === '+' || dynSlice.width === 1
+        ? dynSlice.baseIdxExpr
+        : `(${dynSlice.baseIdxExpr}) - ${dynSlice.width - 1}`;
+    const shiftedNet = buildExprGate(`(${dynSlice.base}) >> (${shiftExpr})`, ctx, baseW, depth + 1);
+    return memo(synthesizeSlice(shiftedNet, dynSlice.width - 1, 0, ctx));
   }
 
   // Simple net identifier
@@ -4104,8 +5147,14 @@ function autoLayoutGates(
   const visitState = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=on-stack, 2=done
   const dfsOrder: GateInstance[] = [
     ...gates.filter((g) => g.type === 'MODULE_IN' || g.type === 'CONST'),
-    ...gates.filter((g) => g.type !== 'MODULE_IN' && g.type !== 'CONST' && g.type !== 'MODULE_OUT'),
-    ...gates.filter((g) => g.type === 'MODULE_OUT'),
+    ...gates.filter(
+      (g) =>
+        g.type !== 'MODULE_IN' &&
+        g.type !== 'CONST' &&
+        g.type !== 'MODULE_OUT' &&
+        g.type !== 'MODULE_INOUT',
+    ),
+    ...gates.filter((g) => g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT'),
   ];
 
   const dfs = (u: string) => {
@@ -4144,7 +5193,13 @@ function autoLayoutGates(
       for (const sink of entry.sinks) {
         if (sink.gateId === drv.gateId) continue;
         const sg = gateById.get(sink.gateId);
-        if (!sg || sg.type === 'MODULE_IN' || sg.type === 'CONST' || sg.type === 'MODULE_OUT') {
+        if (
+          !sg ||
+          sg.type === 'MODULE_IN' ||
+          sg.type === 'CONST' ||
+          sg.type === 'MODULE_OUT' ||
+          sg.type === 'MODULE_INOUT'
+        ) {
           continue;
         }
         const sinkHasDataPred = (dataPreds.get(sink.gateId)?.size ?? 0) > 0;
@@ -4167,7 +5222,14 @@ function autoLayoutGates(
   for (let pass = 0; pass < maxRelax; pass++) {
     let changed = false;
     for (const g of gates) {
-      if (g.type === 'MODULE_IN' || g.type === 'CONST' || g.type === 'MODULE_OUT') continue;
+      if (
+        g.type === 'MODULE_IN' ||
+        g.type === 'CONST' ||
+        g.type === 'MODULE_OUT' ||
+        g.type === 'MODULE_INOUT'
+      ) {
+        continue;
+      }
       let best = 1;
       for (const p of dataPreds.get(g.id) ?? []) {
         best = Math.max(best, (layer.get(p) ?? 0) + 1);
@@ -4183,16 +5245,16 @@ function autoLayoutGates(
     if (!changed) break;
   }
 
-  // Place all MODULE_OUT cleanly in the rightmost column
+  // Place all MODULE_OUT and MODULE_INOUT cleanly in the rightmost column
   let maxInternalLayer = 0;
   for (const g of gates) {
-    if (g.type !== 'MODULE_OUT') {
+    if (g.type !== 'MODULE_OUT' && g.type !== 'MODULE_INOUT') {
       maxInternalLayer = Math.max(maxInternalLayer, layer.get(g.id) ?? 0);
     }
   }
   const outLayer = maxInternalLayer + 1;
   for (const g of gates) {
-    if (g.type === 'MODULE_OUT') layer.set(g.id, outLayer);
+    if (g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT') layer.set(g.id, outLayer);
   }
 
   // 3b. Right-pull (ALAP) pass for output-driving components:
@@ -4209,7 +5271,7 @@ function autoLayoutGates(
       for (const s of entry.sinks) {
         const sg = gateById.get(s.gateId);
         if (!sg) continue;
-        if (sg.type === 'MODULE_OUT') outSinks++;
+        if (sg.type === 'MODULE_OUT' || sg.type === 'MODULE_INOUT') outSinks++;
         else otherSinks++;
       }
       if (outSinks === 0 && otherSinks === 0) continue;
@@ -4225,7 +5287,14 @@ function autoLayoutGates(
 
     // Pass 1: Move components whose outputs predominantly or exclusively drive MODULE_OUT to `outLayer - 1`
     for (const g of gates) {
-      if (g.type === 'MODULE_IN' || g.type === 'CONST' || g.type === 'MODULE_OUT') continue;
+      if (
+        g.type === 'MODULE_IN' ||
+        g.type === 'CONST' ||
+        g.type === 'MODULE_OUT' ||
+        g.type === 'MODULE_INOUT'
+      ) {
+        continue;
+      }
       const outCnt = outDirectCount.get(g.id) ?? 0;
       if (outCnt === 0) continue;
       const succs = dataSuccs.get(g.id);
@@ -4233,7 +5302,8 @@ function autoLayoutGates(
       let internalSuccCnt = 0;
       if (succs) {
         for (const sid of succs) {
-          if (gateById.get(sid)?.type === 'MODULE_OUT') continue;
+          const st = gateById.get(sid)?.type;
+          if (st === 'MODULE_OUT' || st === 'MODULE_INOUT') continue;
           internalSuccCnt++;
           minInternalSuccLayer = Math.min(minInternalSuccLayer, layer.get(sid) ?? outLayer);
         }
@@ -4260,6 +5330,7 @@ function autoLayoutGates(
           g.type === 'MODULE_IN' ||
           g.type === 'CONST' ||
           g.type === 'MODULE_OUT' ||
+          g.type === 'MODULE_INOUT' ||
           globalSourceGateIds.has(g.id)
         ) {
           continue;
@@ -4843,14 +5914,113 @@ export function importVerilogFilesToCircuits(
     hdlFileName?: string;
   }
 
-  const parsedByName = new Map<string, ParsedWithMeta>();
+  // Pre-process multi-file `` `include ``, `` `define `` object-like macros, and shared package/header definitions!
+  const fileByName = new Map<string, string>();
   for (const file of validFiles) {
-    const fileModules = parseModules(file.content, warnings);
+    const norm = file.name.trim().replace(/\\/g, '/');
+    if (norm) {
+      fileByName.set(norm, file.content);
+      const base = norm.split('/').pop();
+      if (base && !fileByName.has(base)) fileByName.set(base, file.content);
+    }
+  }
+  const expandIncludes = (src: string, seen: Set<string>, depth = 0): string => {
+    if (depth > 8) return src;
+    return src.replace(/^[ \t]*`include\s+"([^"]+)"[^\n]*/gm, (full, incPath: string) => {
+      const norm = incPath.trim().replace(/\\/g, '/');
+      const base = norm.split('/').pop() ?? norm;
+      const target = fileByName.get(norm) ?? fileByName.get(base);
+      if (!target || seen.has(base)) return full;
+      const nextSeen = new Set(seen);
+      nextSeen.add(base);
+      return expandIncludes(target, nextSeen, depth + 1);
+    });
+  };
+  const includeExpanded = validFiles.map((file) => {
+    const base = file.name.trim().replace(/\\/g, '/').split('/').pop() ?? '';
+    return expandIncludes(file.content, new Set(base ? [base] : []));
+  });
+
+  // Collect simple object-like `` `define NAME VALUE `` macros across all valid files
+  const macros = new Map<string, string>();
+  for (const text of includeExpanded) {
+    const noBlockComments = text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '');
+    const defRe = /^[ \t]*`define\s+([a-zA-Z_]\w*)(?!\()[ \t]+([^\n]+)$/gm;
+    let dm: RegExpExecArray | null;
+    while ((dm = defRe.exec(noBlockComments)) !== null) {
+      macros.set(dm[1], dm[2].trim());
+    }
+  }
+  const expandMacros = (text: string): string => {
+    if (macros.size === 0) return text;
+    let out = text;
+    for (let pass = 0; pass < 4; pass++) {
+      let changed = false;
+      for (const [mName, mVal] of macros.entries()) {
+        const next = out.replace(new RegExp(`\`${mName}\\b`, 'g'), mVal);
+        if (next !== out) {
+          out = next;
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    return out;
+  };
+  const preprocessedFiles = includeExpanded.map(expandMacros);
+
+  // Pre-scan shared package/header parameters, enums, structs, and package names across all files
+  const sharedEnums = new Map<string, SvEnumType>();
+  const sharedStructs = new Map<string, SvStructType>();
+  const sharedParams = new Map<string, number>();
+  const sharedConstArrays = new Map<string, ConstMemArray>();
+  const knownPackages = new Set<string>();
+  const topParamRe =
+    /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?([^;]+);/g;
+  for (const text of preprocessedFiles) {
+    const cleanText = stripCommentsAndDirectives(text);
+    for (const pm of cleanText.matchAll(/\bpackage\s+(\w+)\b/g)) knownPackages.add(pm[1]);
+    for (const im of cleanText.matchAll(/\bimport\s+(\w+)\s*::/g)) knownPackages.add(im[1]);
+    const withoutModules = cleanText.replace(/\bmodule\b[\s\S]*?\bendmodule\b/g, ' ');
+    let tpm: RegExpExecArray | null;
+    while ((tpm = topParamRe.exec(withoutModules)) !== null) {
+      for (const entry of splitTopLevel(tpm[1], ',')) {
+        const eqIdx = findTopLevelAssignEq(entry);
+        if (eqIdx === -1) continue;
+        const pName = entry.slice(0, eqIdx).trim();
+        const pExpr = entry.slice(eqIdx + 1).trim();
+        if (!/^\w+$/.test(pName)) continue;
+        const val = evalParamExpr(pExpr, sharedParams);
+        if (val !== null) sharedParams.set(pName, val);
+      }
+    }
+    extractConstMemArrays(withoutModules, sharedParams, sharedConstArrays);
+    extractSvTypeDefs(withoutModules, sharedParams, sharedEnums, sharedStructs);
+  }
+  // Second pass over full file text in case typedefs are defined inside files alongside modules
+  for (const text of preprocessedFiles) {
+    extractSvTypeDefs(stripCommentsAndDirectives(text), sharedParams, sharedEnums, sharedStructs);
+  }
+
+  const parsedByName = new Map<string, ParsedWithMeta>();
+  for (let fi = 0; fi < validFiles.length; fi++) {
+    const file = validFiles[fi];
+    const fileModules = parseModules(
+      preprocessedFiles[fi],
+      warnings,
+      sharedEnums,
+      sharedStructs,
+      sharedParams,
+      knownPackages,
+      sharedConstArrays,
+    );
     const origMap = extractOriginalModuleSources(file.content);
     const trimmedFile = file.content.trim();
     const cleanFileName = file.name.trim() || undefined;
     for (const pm of fileModules) {
-      const modSrc = origMap.get(pm.name) ?? trimmedFile;
+      // Single-module files preserve full source (including `timescale, typedef, top comments, etc.)
+      // so lines outside `module ... endmodule` are never silently dropped on import/re-synthesis.
+      const modSrc = fileModules.length === 1 ? trimmedFile : (origMap.get(pm.name) ?? trimmedFile);
       if (parsedByName.has(pm.name)) {
         warnings.push(
           `モジュール "${pm.name}" が複数ファイルで定義されているため、後の定義（${cleanFileName ?? '入力'}）を採用しました。`,
@@ -5154,34 +6324,56 @@ export function importVerilogFilesToCircuits(
 
   // Create placeholder shells for all defined modules so port order works regardless of module definition order
   const parsedPortNamesById = new Map<string, string[]>();
+  const parsedPortGroupsById = new Map<string, Map<string, ParsedPortGroup>>();
+  const gateIdToPortNet = new Map<string, string>();
   for (const pm of parsed) {
     const cid = nameToId.get(pm.name)!;
     parsedPortNamesById.set(
       cid,
-      pm.ports.map((p) => p.name),
+      pm.ports.map((p) => p.displayLabel ?? p.name),
     );
+    if (pm.portGroups && pm.portGroups.size > 0) {
+      parsedPortGroupsById.set(cid, pm.portGroups);
+    }
     const portGates: GateInstance[] = [];
     let inOrder = 0;
     let outOrder = 0;
     for (const port of pm.ports) {
+      const visLabel = port.displayLabel ?? port.name;
       if (port.dir === 'in') {
+        const id = uid('in');
+        gateIdToPortNet.set(id, port.name);
         portGates.push({
-          id: uid('in'),
+          id,
           type: 'MODULE_IN',
           x: 0,
           y: inOrder * 60,
           rotation: 0,
-          label: port.name,
+          label: visLabel,
           props: { bitWidth: port.bitWidth, value: '0', portSide: 'left', portOrder: inOrder++ },
         });
-      } else {
+      } else if (port.dir === 'inout') {
+        const id = uid('io');
+        gateIdToPortNet.set(id, port.name);
         portGates.push({
-          id: uid('out'),
+          id,
+          type: 'MODULE_INOUT',
+          x: 400,
+          y: outOrder * 60,
+          rotation: 0,
+          label: visLabel,
+          props: { bitWidth: port.bitWidth, value: 'Z', portSide: 'right', portOrder: outOrder++ },
+        });
+      } else {
+        const id = uid('out');
+        gateIdToPortNet.set(id, port.name);
+        portGates.push({
+          id,
           type: 'MODULE_OUT',
           x: 400,
           y: outOrder * 60,
           rotation: 0,
-          label: port.name,
+          label: visLabel,
           props: { bitWidth: port.bitWidth, portSide: 'right', portOrder: outOrder++ },
         });
       }
@@ -5226,11 +6418,16 @@ export function importVerilogFilesToCircuits(
       warnedIssues: new Set(),
     };
 
+    const inoutNetNames = new Set<string>();
     for (const g of gates) {
+      const portNet = gateIdToPortNet.get(g.id) ?? g.label;
       if (g.type === 'MODULE_IN') {
-        addNetDriver(netPinMap, g.label, { gateId: g.id, pinId: 'out' });
+        addNetDriver(netPinMap, portNet, { gateId: g.id, pinId: 'out' });
       } else if (g.type === 'MODULE_OUT') {
-        addNetSink(netPinMap, g.label, { gateId: g.id, pinId: 'in' });
+        addNetSink(netPinMap, portNet, { gateId: g.id, pinId: 'in' });
+      } else if (g.type === 'MODULE_INOUT') {
+        addNetSink(netPinMap, portNet, { gateId: g.id, pinId: 'io' });
+        inoutNetNames.add(portNet);
       }
     }
 
@@ -5258,6 +6455,37 @@ export function importVerilogFilesToCircuits(
         pendingAliases.push({ src: srcNet, dst: lhs, bw });
       }
     };
+
+    // 0. Place IFACE_BUNDLE pack/unpack gates for whole-struct bus operations
+    for (const sb of pm.structBundles ?? []) {
+      const bid = uid('ifb');
+      // SystemVerilog packed struct places first declared field at MSB, whereas IFACE_BUNDLE is LSB-first!
+      const lsbFields = [...sb.structType.fields].reverse();
+      gates.push({
+        id: bid,
+        type: 'IFACE_BUNDLE',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        label: sb.mode === 'pack' ? `${sb.varName} (${sb.structType.name})` : `${sb.varName}`,
+        props: {
+          bundleMode: sb.mode,
+          interfaceName: sb.structType.name,
+          interfaceFields: lsbFields.map((f) => ({ name: f.displayName, bitWidth: f.bitWidth })),
+        },
+      });
+      if (sb.mode === 'pack') {
+        lsbFields.forEach((f, idx) => {
+          addNetSink(netPinMap, `${sb.varName}__${f.name}`, { gateId: bid, pinId: `f_${idx}` });
+        });
+        addNetDriver(netPinMap, sb.busNet, { gateId: bid, pinId: 'bundle' });
+      } else {
+        addNetSink(netPinMap, sb.busNet, { gateId: bid, pinId: 'bundle' });
+        lsbFields.forEach((f, idx) => {
+          addNetDriver(netPinMap, `${sb.varName}__${f.name}`, { gateId: bid, pinId: `f_${idx}` });
+        });
+      }
+    }
 
     // 1. Place primitives
     for (const prim of pm.primitives) {
@@ -5462,6 +6690,9 @@ export function importVerilogFilesToCircuits(
     // 4. Place submodule instances (defined & external stubs)
     const declaredInParent = new Set<string>([
       ...pm.ports.map((p) => p.name),
+      ...(pm.portGroups ? pm.portGroups.keys() : []),
+      ...(pm.arrayDecls ? pm.arrayDecls.keys() : []),
+      ...(pm.structVars ? pm.structVars.keys() : []),
       ...pm.wires.keys(),
       ...pm.params.keys(),
     ]);
@@ -5485,7 +6716,59 @@ export function importVerilogFilesToCircuits(
 
       const pins = getGatePins(gate, tempProject);
       const declaredPorts = parsedPortNamesById.get(targetId);
+      const targetGroups = parsedPortGroupsById.get(targetId);
+      const connectSinglePin = (pin: PinDef, sigExpr: string) => {
+        if (pin.dir === 'out') {
+          const outSlice = parseSliceExpr(sigExpr, pm.params);
+          if (outSlice) {
+            const tmpNet = `__sub_${gid}_${pin.id}`;
+            addNetDriver(netPinMap, tmpNet, { gateId: gid, pinId: pin.id });
+            netWidths.set(tmpNet, pin.bitWidth);
+            connectToLhsTarget(sigExpr, tmpNet, pin.bitWidth);
+          } else {
+            addNetDriver(netPinMap, sigExpr, { gateId: gid, pinId: pin.id });
+          }
+        } else if (pin.dir === 'inout') {
+          addNetSink(netPinMap, sigExpr, { gateId: gid, pinId: pin.id });
+          inoutNetNames.add(sigExpr);
+        } else {
+          const netName = buildExprGate(sigExpr, ctx, pin.bitWidth);
+          addNetSink(netPinMap, netName, { gateId: gid, pinId: pin.id });
+        }
+      };
+
       inst.conns.forEach((conn, cIdx) => {
+        const sigTrim = conn.signal.trim();
+        if (!sigTrim) return;
+
+        // Expand grouped array / struct port connections (e.g. `.in_arr(src_arr)` or `.pkt(my_pkt)`)
+        const group = conn.portName ? targetGroups?.get(conn.portName) : undefined;
+        if (group) {
+          const parentGroup = pm.portGroups?.get(sigTrim);
+          const parentArr = pm.arrayDecls?.get(sigTrim);
+          let bitOffset = 0;
+          group.members.forEach((member, mIdx) => {
+            const mPin = pins.find((p) => p.name === member.displayLabel);
+            if (!mPin) return;
+            let mappedSig: string;
+            if (parentGroup && parentGroup.members[mIdx]) {
+              mappedSig = parentGroup.members[mIdx].portName;
+            } else if (parentArr && parentArr.dims.length === 1) {
+              const [plo] = parentArr.dims[0];
+              mappedSig = `${sigTrim}__${plo + mIdx}`;
+            } else if (group.kind === 'struct' && member.fieldName) {
+              mappedSig = `${sigTrim}__${member.fieldName}`;
+            } else {
+              // Flat packed vector connected to expanded packed array/struct port -> slice
+              const hi = bitOffset + member.bitWidth - 1;
+              mappedSig = `${sigTrim}[${hi}:${bitOffset}]`;
+            }
+            bitOffset += member.bitWidth;
+            connectSinglePin(mPin, mappedSig);
+          });
+          return;
+        }
+
         const declaredPortName = declaredPorts?.[cIdx];
         const pin = conn.portName
           ? pins.find((p) => p.name === conn.portName)
@@ -5499,8 +6782,6 @@ export function importVerilogFilesToCircuits(
           warnOnce(ctx, `inst-bad-port:${inst.instName}:${conn.portName ?? cIdx}`, msg);
           return;
         }
-        const sigTrim = conn.signal.trim();
-        if (!sigTrim) return;
 
         // Warn when an instantiated port connects to a signal identifier not declared in the parent module
         const sigNoLit = sigTrim
@@ -5518,20 +6799,13 @@ export function importVerilogFilesToCircuits(
           );
         }
 
-        if (pin.dir === 'out') {
-          const outSlice = parseSliceExpr(sigTrim, pm.params);
-          if (outSlice) {
-            const tmpNet = `__sub_${gid}_${pin.id}`;
-            addNetDriver(netPinMap, tmpNet, { gateId: gid, pinId: pin.id });
-            netWidths.set(tmpNet, pin.bitWidth);
-            connectToLhsTarget(sigTrim, tmpNet, pin.bitWidth);
-          } else {
-            addNetDriver(netPinMap, sigTrim, { gateId: gid, pinId: pin.id });
-          }
-        } else {
-          const netName = buildExprGate(sigTrim, ctx, pin.bitWidth);
-          addNetSink(netPinMap, netName, { gateId: gid, pinId: pin.id });
-        }
+        const sigFlattened = pm.arrayDecls
+          ? flattenArrayAccesses(sigTrim, pm.arrayDecls, pm.params, {
+              allowDynamicMux: pin.dir === 'in',
+              allowWholePacked: pin.dir === 'in',
+            })
+          : sigTrim;
+        connectSinglePin(pin, sigFlattened);
       });
     }
 
@@ -5593,6 +6867,21 @@ export function importVerilogFilesToCircuits(
       for (let i = 0; i < pendingAliases.length; i++) {
         if (resolvedAlias.has(i)) continue;
         const al = pendingAliases[i];
+        // For `assign dst = inout_src;` where `dst` has no independent drivers (e.g. `assign rx = dq;`),
+        // attach `dst`'s sinks directly onto the bidirectional `inout_src` net so Z/0/1/X pass through verbatim!
+        if (inoutNetNames.has(al.src) && !inoutNetNames.has(al.dst)) {
+          const dstEntry = ensureNetEntry(netPinMap, al.dst);
+          if (dstEntry.drivers.length === 0 && dstEntry.sinks.length > 0) {
+            for (const sk of dstEntry.sinks) {
+              addNetSink(netPinMap, al.src, sk);
+            }
+            dstEntry.sinks.length = 0;
+            resolvedAlias.add(i);
+            progress = true;
+          }
+          continue;
+        }
+        if (inoutNetNames.has(al.dst)) continue;
         const srcEntry = ensureNetEntry(netPinMap, al.src);
         if (srcEntry.drivers.length > 0) {
           for (const drv of srcEntry.drivers) {
@@ -5938,10 +7227,13 @@ export function resynthesizeCircuitFromHdl(
       hdlProjectId: existing?.hdlProjectId,
     },
   );
-  // Preserve original filename & project membership metadata, clear divergence flag
+  // Preserve original filename, exact user source text, & project membership metadata; clear divergence flag
   for (const c of result.circuits) {
     if (c.id === circuitId) {
       if (existing?.hdlFileName && !c.hdlFileName) c.hdlFileName = existing.hdlFileName;
+      if (result.circuits.filter((x) => !x.isStub).length <= 1) {
+        c.hdlSource = newSource;
+      }
       c.hdlProjectId = existing?.hdlProjectId;
       c.hdlDiverged = false;
     }
@@ -6048,7 +7340,10 @@ function extractFlatNetlist(
         union(node, `lbl:${g.props.netName}`);
         labelHints.set(`lbl:${g.props.netName}`, g.props.netName);
       }
-      if ((g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') && g.label) {
+      if (
+        (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT') &&
+        g.label
+      ) {
         labelHints.set(node, g.label);
       }
     }
@@ -6163,14 +7458,15 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
     };
 
     const portGates = circuit.gates.filter(
-      (g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT',
+      (g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'MODULE_INOUT',
     );
     const portNames = new Set<string>();
     const portNameByGateId = new Map<string, string>();
     const portDecls: string[] = [];
 
     for (const pg of portGates) {
-      const dir = pg.type === 'MODULE_IN' ? 'input ' : 'output';
+      const dir =
+        pg.type === 'MODULE_IN' ? 'input ' : pg.type === 'MODULE_INOUT' ? 'inout ' : 'output';
       const w = pg.props.bitWidth ?? 1;
       const pname = allocIdent(pg.label || pg.id, pg.id);
       portNames.add(pname);
@@ -6204,6 +7500,11 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
         if (net && net !== pname && (netPinCounts.get(net) ?? 0) > 1) {
           bodyLines.push(`  assign ${net} = ${pname};`);
         }
+      } else if (pg.type === 'MODULE_INOUT') {
+        const net = pinToNetName.get(`${pg.id}:io`);
+        if (net && net !== pname && (netPinCounts.get(net) ?? 0) > 1) {
+          bodyLines.push(`  alias ${pname} = ${net};`);
+        }
       } else {
         const net = pinToNetName.get(`${pg.id}:in`);
         if (net && net !== pname && (netPinCounts.get(net) ?? 0) > 1) {
@@ -6214,7 +7515,14 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
 
     let idx = 0;
     for (const g of circuit.gates) {
-      if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT' || g.type === 'TUNNEL') continue;
+      if (
+        g.type === 'MODULE_IN' ||
+        g.type === 'MODULE_OUT' ||
+        g.type === 'MODULE_INOUT' ||
+        g.type === 'TUNNEL'
+      ) {
+        continue;
+      }
       const getConnectedNet = (pinId: string): string | null => {
         const n = pinToNetName.get(`${g.id}:${pinId}`);
         if (!n || (netPinCounts.get(n) ?? 0) <= 1) return null;
@@ -6860,9 +8168,9 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           const dout = getOutNet('dout');
           if (!dout) break;
           const ab = Math.max(1, Math.min(8, g.props.addrBits ?? 4));
-          const db = Math.max(1, Math.min(16, g.props.dataBits ?? 4));
+          const db = Math.max(1, Math.min(32, g.props.dataBits ?? 4));
           const size = 1 << ab;
-          const mask = (1 << db) - 1;
+          const mask = db >= 32 ? 0xffffffff : ((1 << db) - 1) >>> 0;
           const mem = g.props.memoryData ?? [];
           const addr = getNet('addr', `${ab}'d0`);
           const oe = getConnectedNet('oe');
@@ -6892,9 +8200,9 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           const we = getConnectedNet('we');
           if (!dout && !we) break;
           const ab = Math.max(1, Math.min(8, g.props.addrBits ?? 4));
-          const db = Math.max(1, Math.min(16, g.props.dataBits ?? 4));
+          const db = Math.max(1, Math.min(32, g.props.dataBits ?? 4));
           const size = 1 << ab;
-          const mask = (1 << db) - 1;
+          const mask = db >= 32 ? 0xffffffff : ((1 << db) - 1) >>> 0;
           const mem = g.props.memoryData ?? [];
           const addr = getNet('addr', `${ab}'d0`);
           const din = getNet('din', `${db}'d0`);

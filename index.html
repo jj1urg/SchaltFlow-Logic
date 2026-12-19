@@ -8,6 +8,12 @@
       name="description"
       content="GUIで論理ゲートやモジュールを直感的に組み、4値信号(0/1/X/Z)をリアルタイム可視化できるモダンなWeb論理回路シミュレータ。Verilog/SystemVerilogインポート・階層ライブ拡大表示・波形タイムチャート・PWAオフライン動作に対応。"
     />
+    <meta
+      name="keywords"
+      content="SchaltFlow,SchaltFlow Logic,論理回路シミュレータ,デジタル回路,4値信号,Verilog,SystemVerilog,波形ビューア,教育ツール,PWA"
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://schaltflow.arrow-xt.com/logic/" />
     <meta name="theme-color" content="#0b1120" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -58,9 +64,58 @@
       content="4値信号(0/1/X/Z)をリアルタイム可視化できるWeb論理回路シミュレータ＆GUIエディタ。"
     />
     <meta name="twitter:image" content="https://schaltflow.arrow-xt.com/logic/og-image.png?v=20" />
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "SchaltFlow Logic",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Web, iOS, Android, macOS, Windows, Linux",
+        "url": "https://schaltflow.arrow-xt.com/logic/",
+        "inLanguage": "ja",
+        "isPartOf": {
+          "@type": "WebSite",
+          "name": "SchaltFlow",
+          "url": "https://schaltflow.arrow-xt.com/"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "JPY"
+        },
+        "sameAs": ["https://github.com/jj1urg/SchaltFlow-Logic"],
+        "description": "4値信号(0/1/X/Z)のリアルタイム可視化、階層ライブ拡大表示、波形タイムチャート、Verilog/SystemVerilog論理合成インポートに対応したブラウザ完結型の論理回路シミュレータ。"
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main
+        style="
+          max-width: 720px;
+          margin: 40px auto;
+          padding: 0 16px;
+          font-family: sans-serif;
+          line-height: 1.7;
+        "
+      >
+        <h1>SchaltFlow Logic — Real-Time 4-State Logic Circuit Simulator</h1>
+        <p>
+          GUIで論理ゲートやカスタムモジュールを直感的に組み、4値信号 (0/1/X/Z)
+          をリアルタイムに可視化できるブラウザ完結型の論理回路シミュレータです。Verilog /
+          SystemVerilog の論理合成インポート、階層ライブ拡大表示、波形タイムチャート、PWA
+          オフライン動作に対応しています。
+        </p>
+        <p>
+          ご利用には JavaScript を有効にしてください。アプリ一覧は
+          <a href="https://schaltflow.arrow-xt.com/">SchaltFlow Suite Hub</a>
+          から確認できます。
+        </p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

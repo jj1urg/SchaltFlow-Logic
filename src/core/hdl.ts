@@ -7471,16 +7471,27 @@ export function importVerilogFilesToCircuits(
           Boolean(x.info),
         );
 
-      // Sort sinks left-to-right for global top rail (clean trunk), else top-to-bottom
+      // Sort sinks left-to-right for global bus rail, or farthest-first (main spine first!) for normal nets
+      // so the longest trunk is established cleanly before intermediate sinks drop perpendicular T-stubs!
+      const primaryPos = validDrivers[0]?.info.pos;
       const sortedSinks = entry.sinks
         .map((sink) => ({ ref: sink, info: getPinInfo(sink) }))
         .filter((x): x is { ref: PinRef; info: NonNullable<ReturnType<typeof getPinInfo>> } =>
           Boolean(x.info),
         )
-        .sort((a, b) => (isGlobalNet ? a.info.pos.x - b.info.pos.x : a.info.pos.y - b.info.pos.y));
+        .sort((a, b) => {
+          if (isGlobalNet) return a.info.pos.x - b.info.pos.x;
+          if (primaryPos) {
+            const da = Math.abs(a.info.pos.x - primaryPos.x);
+            const db = Math.abs(b.info.pos.x - primaryPos.x);
+            if (db !== da) return db - da;
+          }
+          return a.info.pos.y - b.info.pos.y;
+        });
 
-      // Allocate a span-local global corridor rail lazily ONLY if at least one sink needs to detour over/around modules
-      // (uses the vertical extent of gates actually spanned horizontally by this net, NOT distant tall I/O columns!)
+      // Allocate a single straight horizontal bus rail for global CLK/RST nets:
+      // prefer the NEAREST completely unobstructed internal horizontal corridor close to the pins
+      // before falling back to top/bottom span edges (eliminates both wiggly weaving and sky detours!).
       let sharedGlobalRailY: number | undefined;
       const ensureGlobalRailY = (): number => {
         if (sharedGlobalRailY === undefined) {
@@ -7494,26 +7505,61 @@ export function importVerilogFilesToCircuits(
 
           const topCand = snapToGrid(span.top - 40, GRID_SIZE);
           const botCand = snapToGrid(span.bot + 40, GRID_SIZE);
-          // Prefer top rail by convention unless bottom rail is noticeably closer to this net's pins
-          const useBottom = Math.abs(avgPinY - botCand) + 120 < Math.abs(avgPinY - topCand);
-          let candY = useBottom ? botCand : topCand;
-          const step = useBottom ? GRID_SIZE : -GRID_SIZE;
-          for (let tries = 0; tries < 24; tries++) {
-            const hitsBox = gateBoxes.some(
+          const isRailFree = (cy: number) =>
+            !usedGlobalRailYs.has(cy) &&
+            !gateBoxes.some(
               (b) =>
                 b.x + b.width >= netMinX - GRID_SIZE &&
                 b.x <= netMaxX + GRID_SIZE &&
-                candY >= b.y - 12 &&
-                candY <= b.y + b.height + 12,
+                cy >= b.y - 10 &&
+                cy <= b.y + b.height + 10,
             );
-            if (!usedGlobalRailYs.has(candY) && !hitsBox) break;
-            candY += step;
+
+          // 1. Search outward from avgPinY inside [topCand..botCand] for an unobstructed straight corridor!
+          const startY = snapToGrid(avgPinY, GRID_SIZE);
+          const maxR = Math.max(Math.abs(startY - topCand), Math.abs(botCand - startY));
+          let chosenY: number | undefined;
+          for (let r = 0; r <= maxR; r += GRID_SIZE) {
+            const cands = r === 0 ? [startY] : [startY - r, startY + r];
+            for (const cy of cands) {
+              if (cy < topCand || cy > botCand) continue;
+              if (isRailFree(cy)) {
+                chosenY = cy;
+                break;
+              }
+            }
+            if (chosenY !== undefined) break;
           }
-          usedGlobalRailYs.add(candY);
-          sharedGlobalRailY = candY;
+
+          // 2. Fallback: step outward beyond top/bottom span bounds
+          if (chosenY === undefined) {
+            const useBottom = Math.abs(avgPinY - botCand) + 120 < Math.abs(avgPinY - topCand);
+            let candY = useBottom ? botCand : topCand;
+            const step = useBottom ? GRID_SIZE : -GRID_SIZE;
+            for (let tries = 0; tries < 24; tries++) {
+              if (isRailFree(candY)) break;
+              candY += step;
+            }
+            chosenY = candY;
+          }
+          usedGlobalRailYs.add(chosenY);
+          sharedGlobalRailY = chosenY;
         }
         return sharedGlobalRailY;
       };
+
+      // When a global CLK/RST net fans out to >= 3 sinks (or any sink requires detouring), route ALL
+      // sinks onto the single shared straight horizontal bus rail so the clock/reset tree never weaves!
+      const useUnifiedGlobalRail =
+        isGlobalNet &&
+        validDrivers.length > 0 &&
+        sortedSinks.length >= 2 &&
+        (sortedSinks.length >= 3 ||
+          sortedSinks.some(({ ref: sink, info: toInfo }) => {
+            const drv = validDrivers[0];
+            const fb = drv.info.pos.x >= toInfo.pos.x - GRID_SIZE;
+            return fb || hasInterveningGate(drv.ref.gateId, sink.gateId, drv.info.pos, toInfo.pos);
+          }));
 
       const routeConnection = (
         fromRef: PinRef,
@@ -7522,8 +7568,6 @@ export function importVerilogFilesToCircuits(
         toInfo: NonNullable<ReturnType<typeof getPinInfo>>,
       ) => {
         const isFeedback = fromInfo.pos.x >= toInfo.pos.x - GRID_SIZE;
-        const skipsOverGate =
-          !isFeedback && hasInterveningGate(fromRef.gateId, toRef.gateId, fromInfo.pos, toInfo.pos);
         const fromGate = gateMap.get(fromRef.gateId);
         const toGate = gateMap.get(toRef.gateId);
         const isMacroSubcircuitFeedback =
@@ -7532,12 +7576,9 @@ export function importVerilogFilesToCircuits(
         let preferredDetourY: number | undefined;
         let allowSharedDetourY = false;
 
-        if (isGlobalNet) {
-          // Route blocked global CLK/RST wires cleanly onto a single shared span-local trunk rail
-          if (isFeedback || skipsOverGate) {
-            preferredDetourY = ensureGlobalRailY();
-            allowSharedDetourY = true;
-          }
+        if (useUnifiedGlobalRail) {
+          preferredDetourY = ensureGlobalRailY();
+          allowSharedDetourY = true;
         } else if (isMacroSubcircuitFeedback) {
           // Right-to-left macro SUBCIRCUIT feedback loop (e.g. CPU WB->RF or EX->PC): detour cleanly below spanned modules
           const span = computeSpanYBounds(fromInfo.pos.x, toInfo.pos.x);
@@ -7554,7 +7595,7 @@ export function importVerilogFilesToCircuits(
           preferredDetourY,
           allowSharedDetourY,
           fastMode: useFastRouting,
-          netKey: netName,
+          netKey: `${fromRef.gateId}:${fromRef.pinId}`,
         });
         wires.push({
           id: uid('w'),

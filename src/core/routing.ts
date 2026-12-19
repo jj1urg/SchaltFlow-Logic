@@ -139,8 +139,9 @@ function sideToInDir(side?: PinSide): number {
 const SAME_NET_STEP_COST = 1.0;
 const PARALLEL_ADJ_STEP_COST = 1.25; // Slight (-0.10) preference for neat side-by-side bus bundling
 const EMPTY_STEP_COST = 1.35;
-const BEND_PENALTY = 2.4; // Strongly prefer minimum-bend orthogonal paths
-const FOREIGN_CROSSING_PENALTY = 2.2;
+const BEND_PENALTY = 4.0; // Strongly prefer razor-straight orthogonal paths over zig-zags
+const FOREIGN_CROSSING_PENALTY = 1.0; // Crossing a perpendicular wire straight is much cleaner than dodging it
+const SAME_NET_PARALLEL_ADJ_PENALTY = 6.0; // Strongly discourage 1-cell parallel shadow copies of the SAME net
 const FOREIGN_OVERLAP_PENALTY = 85;
 
 function sideDir(side?: PinSide): Point {
@@ -202,6 +203,212 @@ export function createBatchWireRouter(
   const nodeOwner = new Map<number, number>();
   const netKeyToId = new Map<string, number>();
   let nextNetId = 1;
+
+  // Per-net rooted Steiner tree (guarantees zero closed loops & clean single-trunk T-branching!)
+  interface NetTreeNode {
+    gx: number;
+    gy: number;
+    parentKey: number | null;
+    depth: number;
+    hasHoriz: boolean;
+    hasVert: boolean;
+  }
+  interface NetTree {
+    rootStart: Point;
+    rootKey: number;
+    nodes: Map<number, NetTreeNode>;
+    /** Pin-tip cells (start & sink ends) already touched by this net — never step through them */
+    pinCells: Set<number>;
+  }
+  const netTrees = new Map<number, NetTree>();
+  const netSharedRailGy = new Map<number, number>();
+
+  const traceTreePathToRoot = (tree: NetTree, nodeKey: number): Point[] => {
+    const rev: Point[] = [];
+    let cur: number | null = nodeKey;
+    let guard = 0;
+    while (cur !== null && guard++ < 20000) {
+      const n = tree.nodes.get(cur);
+      if (!n) break;
+      rev.push({ x: n.gx * g, y: n.gy * g });
+      cur = n.parentKey;
+    }
+    rev.reverse();
+    return rev;
+  };
+
+  /** Expand a polyline (from sStub..eStub) into unit grid cell coordinates */
+  const expandGridSteps = (pts: Point[]): { gx: number; gy: number; key: number }[] => {
+    const steps: { gx: number; gy: number; key: number }[] = [];
+    const pushUnique = (gx: number, gy: number) => {
+      const key = packCell(gx, gy);
+      if (steps.length === 0 || steps[steps.length - 1].key !== key) {
+        steps.push({ gx, gy, key });
+      }
+    };
+    if (pts.length === 1) {
+      pushUnique(Math.round(pts[0].x / g), Math.round(pts[0].y / g));
+      return steps;
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      const ax = Math.round(pts[i].x / g);
+      const ay = Math.round(pts[i].y / g);
+      const bx = Math.round(pts[i + 1].x / g);
+      const by = Math.round(pts[i + 1].y / g);
+      if (ax === bx) {
+        const dir = by >= ay ? 1 : -1;
+        for (let y = ay; y !== by; y += dir) pushUnique(ax, y);
+        pushUnique(bx, by);
+      } else if (ay === by) {
+        const dir = bx >= ax ? 1 : -1;
+        for (let x = ax; x !== bx; x += dir) pushUnique(x, ay);
+        pushUnique(bx, by);
+      } else {
+        pushUnique(ax, ay);
+        pushUnique(bx, by);
+      }
+    }
+    return steps;
+  };
+
+  /**
+   * Splice a newly routed grid path `gridPts` (`sStub..eStub`) onto an existing rooted `NetTree`
+   * at the LAST vertex that already belongs to `tree.nodes`, eliminating any split-and-rejoin
+   * closed loops and registering the fresh branch cells into `tree.nodes`.
+   */
+  const spliceAndRecordOnNetTree = (
+    netId: number,
+    start: Point,
+    end: Point,
+    sStub: Point,
+    rawGridPts: Point[],
+  ): Point[] => {
+    const steps = expandGridSteps(rawGridPts);
+    if (steps.length === 0) return simplifyPolyline([start, ...rawGridPts, end]);
+
+    const rootKey = packCell(Math.round(sStub.x / g), Math.round(sStub.y / g));
+    const startPinKey = packCell(Math.round(start.x / g), Math.round(start.y / g));
+    const endPinKey = packCell(Math.round(end.x / g), Math.round(end.y / g));
+    let tree = netTrees.get(netId);
+    if (!tree) {
+      tree = {
+        rootStart: { x: start.x, y: start.y },
+        rootKey,
+        nodes: new Map(),
+        pinCells: new Set([startPinKey, endPinKey]),
+      };
+      netTrees.set(netId, tree);
+      // Seed root and record unique loop-free prefix of first wire
+      const rootStep = steps[0];
+      tree.nodes.set(rootStep.key, {
+        gx: rootStep.gx,
+        gy: rootStep.gy,
+        parentKey: null,
+        depth: 0,
+        hasHoriz: false,
+        hasVert: false,
+      });
+      // Strip any accidental self-revisits along the first wire
+      const cleanSteps = [rootStep];
+      const posInClean = new Map<number, number>([[rootStep.key, 0]]);
+      for (let i = 1; i < steps.length; i++) {
+        const st = steps[i];
+        const prevIdx = posInClean.get(st.key);
+        if (prevIdx !== undefined) {
+          for (let j = cleanSteps.length - 1; j > prevIdx; j--) {
+            posInClean.delete(cleanSteps[j].key);
+            cleanSteps.pop();
+          }
+        } else {
+          posInClean.set(st.key, cleanSteps.length);
+          cleanSteps.push(st);
+        }
+      }
+      for (let i = 1; i < cleanSteps.length; i++) {
+        const cur = cleanSteps[i];
+        const prev = cleanSteps[i - 1];
+        const isH = cur.gy === prev.gy;
+        const prevNode = tree.nodes.get(prev.key)!;
+        if (isH) prevNode.hasHoriz = true;
+        else prevNode.hasVert = true;
+        tree.nodes.set(cur.key, {
+          gx: cur.gx,
+          gy: cur.gy,
+          parentKey: prev.key,
+          depth: i,
+          hasHoriz: isH,
+          hasVert: !isH,
+        });
+      }
+      return simplifyPolyline([
+        start,
+        ...cleanSteps.map((s) => ({ x: s.gx * g, y: s.gy * g })),
+        end,
+      ]);
+    }
+
+    // Only splice when sharing the same primary driver pin
+    if (tree.rootStart.x !== start.x || tree.rootStart.y !== start.y) {
+      return simplifyPolyline([start, ...rawGridPts, end]);
+    }
+
+    // Find the LAST grid step that already belongs to `tree.nodes`
+    let attachIdx = -1;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (tree.nodes.has(steps[i].key)) {
+        attachIdx = i;
+        break;
+      }
+    }
+    if (attachIdx === -1) {
+      return simplifyPolyline([start, ...rawGridPts, end]);
+    }
+
+    const attachStep = steps[attachIdx];
+    const prefixPts = traceTreePathToRoot(tree, attachStep.key);
+
+    // Deduplicate any self-loop in the strictly fresh suffix after `attachIdx`
+    const freshSuffix: { gx: number; gy: number; key: number }[] = [attachStep];
+    const seenSuffix = new Map<number, number>([[attachStep.key, 0]]);
+    for (let i = attachIdx + 1; i < steps.length; i++) {
+      const st = steps[i];
+      const prevIdx = seenSuffix.get(st.key);
+      if (prevIdx !== undefined) {
+        for (let j = freshSuffix.length - 1; j > prevIdx; j--) {
+          seenSuffix.delete(freshSuffix[j].key);
+          freshSuffix.pop();
+        }
+      } else {
+        seenSuffix.set(st.key, freshSuffix.length);
+        freshSuffix.push(st);
+      }
+    }
+
+    // Register fresh branch nodes into `tree.nodes` (guaranteed disjoint from prior nodes -> strictly acyclic!)
+    tree.pinCells.add(endPinKey);
+    let parentKey = attachStep.key;
+    let parentDepth = tree.nodes.get(parentKey)!.depth;
+    for (let i = 1; i < freshSuffix.length; i++) {
+      const cur = freshSuffix[i];
+      const prevNode = tree.nodes.get(parentKey)!;
+      const isH = cur.gy === prevNode.gy;
+      if (isH) prevNode.hasHoriz = true;
+      else prevNode.hasVert = true;
+      parentDepth += 1;
+      tree.nodes.set(cur.key, {
+        gx: cur.gx,
+        gy: cur.gy,
+        parentKey,
+        depth: parentDepth,
+        hasHoriz: isH,
+        hasVert: !isH,
+      });
+      parentKey = cur.key;
+    }
+
+    const suffixPts = freshSuffix.slice(1).map((s) => ({ x: s.gx * g, y: s.gy * g }));
+    return simplifyPolyline([start, ...prefixPts, ...suffixPts, end]);
+  };
 
   const resolveNetId = (netKey?: string): number => {
     if (!netKey) return nextNetId++;
@@ -417,17 +624,99 @@ export function createBatchWireRouter(
       const startKey = packCell(gx0, gy0);
       const endKey = packCell(gx1, gy1);
 
+      const existingTree = netTrees.get(netId);
+      const canUseNetTree = Boolean(
+        existingTree &&
+        existingTree.rootStart.x === start.x &&
+        existingTree.rootStart.y === start.y,
+      );
+
+      // Fast exact hit: target stub already lies on the net's routed Steiner tree!
+      if (canUseNetTree && existingTree!.nodes.has(endKey)) {
+        const treePts = traceTreePathToRoot(existingTree!, endKey);
+        const pts = simplifyPolyline([start, ...treePts, end]);
+        recordWirePoints(pts, netId);
+        return pts;
+      }
+
+      const finalizeGridRoute = (gridPts: Point[]): Point[] => {
+        const pts = spliceAndRecordOnNetTree(netId, start, end, sStub, gridPts);
+        recordWirePoints(pts, netId);
+        return pts;
+      };
+
+      const hasBlockedH = (xA: number, xB: number, y: number): boolean => {
+        for (let x = Math.min(xA, xB); x <= Math.max(xA, xB); x++) {
+          const k = packCell(x, y);
+          if (k !== startKey && k !== endKey && blockedCells.has(k)) return true;
+        }
+        return false;
+      };
+      const hasBlockedV = (x: number, yA: number, yB: number): boolean => {
+        for (let y = Math.min(yA, yB); y <= Math.max(yA, yB); y++) {
+          const k = packCell(x, y);
+          if (k !== startKey && k !== endKey && blockedCells.has(k)) return true;
+        }
+        return false;
+      };
+
       const buildDetourRoute = (
         detourGy: number,
         stepDir: -1 | 1,
         allowSharedY = false,
-      ): Point[] => {
+      ): Point[] | null => {
         const exitPref: -1 | 0 | 1 = sd.x > 0 ? 1 : sd.x < 0 ? -1 : 0;
         const entryPref: -1 | 0 | 1 = ed.x > 0 ? 1 : ed.x < 0 ? -1 : 0;
+        const targetRailGy = allowSharedY ? (netSharedRailGy.get(netId) ?? detourGy) : detourGy;
+        const entryX = findFreeChannelX(
+          gx1,
+          targetRailGy,
+          gy1,
+          netId,
+          entryPref,
+          entryPref,
+          gy1,
+          startKey,
+          endKey,
+        );
+        const entryGx = Math.round(entryX / g);
+
+        // If this net already has a routed horizontal rail, branch straight off it
+        // instead of carving a second parallel exit vertical from `start`!
+        if (canUseNetTree && allowSharedY) {
+          let bestRailNode: NetTreeNode | null = null;
+          let bestRailDist = Infinity;
+          for (const n of existingTree!.nodes.values()) {
+            if (n.gy === targetRailGy) {
+              const d = Math.abs(n.gx - entryGx);
+              if (d < bestRailDist) {
+                bestRailDist = d;
+                bestRailNode = n;
+              }
+            }
+          }
+          if (bestRailNode) {
+            if (
+              hasBlockedH(bestRailNode.gx, entryGx, bestRailNode.gy) ||
+              hasBlockedV(entryGx, bestRailNode.gy, gy1) ||
+              hasBlockedH(entryGx, gx1, gy1)
+            ) {
+              return null;
+            }
+            const railY = bestRailNode.gy * g;
+            return [
+              { x: bestRailNode.gx * g, y: railY },
+              { x: entryX, y: railY },
+              { x: entryX, y: eStub.y },
+              eStub,
+            ];
+          }
+        }
+
         const exitX = findFreeChannelX(
           gx0,
           gy0,
-          detourGy,
+          targetRailGy,
           netId,
           exitPref,
           exitPref,
@@ -435,45 +724,49 @@ export function createBatchWireRouter(
           startKey,
           endKey,
         );
-        const entryX = findFreeChannelX(
-          gx1,
-          detourGy,
-          gy1,
-          netId,
-          entryPref,
-          entryPref,
-          gy1,
-          startKey,
-          endKey,
-        );
+        const exitGx = Math.round(exitX / g);
         const trackY = findFreeTrackY(
-          detourGy,
-          Math.round(exitX / g),
-          Math.round(entryX / g),
+          targetRailGy,
+          exitGx,
+          entryGx,
           stepDir,
           netId,
           allowSharedY,
           startKey,
           endKey,
         );
-        return simplifyPolyline([
-          start,
+        const trackGy = Math.round(trackY / g);
+        if (
+          hasBlockedH(gx0, exitGx, gy0) ||
+          hasBlockedV(exitGx, gy0, trackGy) ||
+          hasBlockedH(exitGx, entryGx, trackGy) ||
+          hasBlockedV(entryGx, trackGy, gy1) ||
+          hasBlockedH(entryGx, gx1, gy1)
+        ) {
+          return null;
+        }
+        if (allowSharedY && !netSharedRailGy.has(netId)) {
+          netSharedRailGy.set(netId, trackGy);
+        }
+        return [
           sStub,
           { x: exitX, y: sStub.y },
           { x: exitX, y: trackY },
           { x: entryX, y: trackY },
           { x: entryX, y: eStub.y },
           eStub,
-          end,
-        ]);
+        ];
       };
 
       if (preferredDetourY !== undefined) {
         const detourGy = Math.round(preferredDetourY / g);
         const stepDir: -1 | 1 = detourGy <= Math.min(gy0, gy1) ? -1 : 1;
-        const pts = buildDetourRoute(detourGy, stepDir, Boolean(allowSharedDetourY));
-        recordWirePoints(pts, netId);
-        return pts;
+        const detourPts = buildDetourRoute(detourGy, stepDir, Boolean(allowSharedDetourY));
+        if (detourPts) {
+          return finalizeGridRoute(detourPts);
+        }
+        // If direct rail drop is blocked by an intervening gate, fall through to Multi-Source Steiner A*
+        // so it routes cleanly around the gate from the existing rail with ZERO gate-body crossings!
       }
 
       const spanMinX = Math.min(start.x, end.x) - g * 2;
@@ -574,14 +867,7 @@ export function createBatchWireRouter(
           }
           if (bestZMidGx !== null) {
             const midX = bestZMidGx * g;
-            return simplifyPolyline([
-              start,
-              sStub,
-              { x: midX, y: sStub.y },
-              { x: midX, y: eStub.y },
-              eStub,
-              end,
-            ]);
+            return [sStub, { x: midX, y: sStub.y }, { x: midX, y: eStub.y }, eStub];
           }
         }
 
@@ -662,16 +948,14 @@ export function createBatchWireRouter(
             if (score < bestScore) {
               bestScore = score;
               const trackY = candGy * g;
-              bestRoute = simplifyPolyline([
-                start,
+              bestRoute = [
                 sStub,
                 { x: exitX, y: sStub.y },
                 { x: exitX, y: trackY },
                 { x: entryX, y: trackY },
                 { x: entryX, y: eStub.y },
                 eStub,
-                end,
-              ]);
+              ];
             }
           }
           if (bestRoute && bestScore <= r * 2 + 4) break;
@@ -681,37 +965,56 @@ export function createBatchWireRouter(
 
         const distTop = Math.abs(gy0 - topGy) + Math.abs(gy1 - topGy);
         const distBot = Math.abs(gy0 - botGy) + Math.abs(gy1 - botGy);
-        return distTop <= distBot ? buildDetourRoute(topGy, -1) : buildDetourRoute(botGy, 1);
+        const fallbackDetour =
+          distTop <= distBot ? buildDetourRoute(topGy, -1) : buildDetourRoute(botGy, 1);
+        if (fallbackDetour) return fallbackDetour;
+        const safeTrackY = (distTop <= distBot ? topGy : botGy) * g;
+        return [sStub, { x: sStub.x, y: safeTrackY }, { x: eStub.x, y: safeTrackY }, eStub];
       };
 
-      // Local A* search window around the wire's own endpoints (NOT the full height of the entire circuit!)
+      // Local A* search window around the nearest existing tree anchor (for multi-source Steiner
+      // branching) and the target stub `eStub`.
+      let anchorGx = gx0;
+      let anchorGy = gy0;
+      if (canUseNetTree && existingTree!.nodes.size > 0) {
+        let bestDist = Infinity;
+        for (const n of existingTree!.nodes.values()) {
+          const d = Math.abs(n.gx - gx1) + Math.abs(n.gy - gy1);
+          if (d < bestDist) {
+            bestDist = d;
+            anchorGx = n.gx;
+            anchorGy = n.gy;
+          }
+        }
+      }
+
       const marginX = fastMode ? 4 : 8;
       const marginY = fastMode ? 6 : 14;
-      const minGx =
-        startSide === 'right' && gx1 >= gx0
+      const minGx = canUseNetTree
+        ? Math.min(anchorGx, gx1) - marginX
+        : startSide === 'right' && gx1 >= gx0
           ? gx0 - 2
           : endSide === 'right' && gx1 <= gx0
             ? gx1 - 2
             : Math.min(gx0, gx1) - marginX;
-      const maxGx =
-        endSide === 'left' && gx1 >= gx0
+      const maxGx = canUseNetTree
+        ? Math.max(anchorGx, gx1) + marginX
+        : endSide === 'left' && gx1 >= gx0
           ? gx1 + 2
           : startSide === 'left' && gx1 <= gx0
             ? gx0 + 2
             : Math.max(gx0, gx1) + marginX;
-      const minGy = Math.min(gy0, gy1) - marginY;
-      const maxGy = Math.max(gy0, gy1) + marginY;
+      const minGy = Math.min(anchorGy, gy1) - marginY;
+      const maxGy = Math.max(anchorGy, gy1) + marginY;
 
       const gridW = maxGx - minGx + 1;
       const gridH = maxGy - minGy + 1;
       const astarLimit = fastMode ? 2400 : 12000;
       if (
         gridW * gridH > astarLimit ||
-        (fastMode && Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0) > 55)
+        (fastMode && Math.abs(gx1 - anchorGx) + Math.abs(gy1 - anchorGy) > 55)
       ) {
-        const pts = buildFallbackRoute();
-        recordWirePoints(pts, netId);
-        return pts;
+        return finalizeGridRoute(buildFallbackRoute());
       }
 
       const cellCount = gridW * gridH;
@@ -775,13 +1078,64 @@ export function createBatchWireRouter(
       const BLOCKED_PENALTY = 10000;
       const dxArr = [1, -1, 0, 0];
       const dyArr = [0, 0, 1, -1];
-      const startCell = (gy0 - minGy) * gridW + (gx0 - minGx);
       const goalCell = (gy1 - minGy) * gridW + (gx1 - minGx);
       const initDir = sideToOutDir(startSide);
       const endArrivalDir = sideToInDir(endSide);
-      const startState = startCell * 5 + initDir;
-      bestCost[startState] = 0;
-      heapPush(startState, 0, Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0));
+
+      // Multi-Source Steiner A*: when this net already has a routed tree, seed EVERY existing
+      // tree vertex inside the search window at `g = 0.10 * depth` (93% trunk-sharing discount)
+      // and forbid stepping back onto any tree vertex -> mathematically guarantees ZERO closed loops!
+      const TRUNK_DEPTH_WEIGHT = 0.1;
+      if (canUseNetTree && existingTree!.nodes.size > 0) {
+        let seededCount = 0;
+        const seedTreeState = (
+          cellIdx: number,
+          dir: number,
+          gx: number,
+          gy: number,
+          seedG: number,
+        ) => {
+          const stIdx = cellIdx * 5 + dir;
+          if (seedG < bestCost[stIdx]) {
+            bestCost[stIdx] = seedG;
+            heapPush(stIdx, seedG, seedG + Math.abs(gx1 - gx) + Math.abs(gy1 - gy));
+            seededCount++;
+          }
+        };
+        for (const n of existingTree!.nodes.values()) {
+          if (n.gx < minGx || n.gx > maxGx || n.gy < minGy || n.gy > maxGy) continue;
+          const cellIdx = (n.gy - minGy) * gridW + (n.gx - minGx);
+          const seedG = n.depth * TRUNK_DEPTH_WEIGHT;
+          if (n.parentKey === null) {
+            seedTreeState(cellIdx, initDir, n.gx, n.gy, seedG);
+          } else {
+            // Seed only existing trunk axis directions so straight trunk continuation costs 0 bend
+            // while perpendicular T-branching properly accounts for 1 bend (prevents dropping down pin columns!).
+            if (n.hasHoriz) {
+              seedTreeState(cellIdx, 0, n.gx, n.gy, seedG);
+              seedTreeState(cellIdx, 1, n.gx, n.gy, seedG);
+            }
+            if (n.hasVert) {
+              seedTreeState(cellIdx, 2, n.gx, n.gy, seedG);
+              seedTreeState(cellIdx, 3, n.gx, n.gy, seedG);
+            }
+            if (!n.hasHoriz && !n.hasVert) {
+              seedTreeState(cellIdx, 4, n.gx, n.gy, seedG);
+            }
+          }
+        }
+        if (seededCount === 0 && gx0 >= minGx && gx0 <= maxGx && gy0 >= minGy && gy0 <= maxGy) {
+          const startCell = (gy0 - minGy) * gridW + (gx0 - minGx);
+          const startState = startCell * 5 + initDir;
+          bestCost[startState] = 0;
+          heapPush(startState, 0, Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0));
+        }
+      } else {
+        const startCell = (gy0 - minGy) * gridW + (gx0 - minGx);
+        const startState = startCell * 5 + initDir;
+        bestCost[startState] = 0;
+        heapPush(startState, 0, Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0));
+      }
 
       let foundState = -1;
       let expanded = 0;
@@ -819,6 +1173,14 @@ export function createBatchWireRouter(
           const ny = nly + minGy;
           const nKey = packCell(nx, ny);
 
+          // Forbid stepping back onto an existing node or pin tip of the same net's Steiner tree (prevents closed loops!)
+          if (
+            canUseNetTree &&
+            (existingTree!.nodes.has(nKey) || (nKey !== endKey && existingTree!.pinCells.has(nKey)))
+          ) {
+            continue;
+          }
+
           const isHorizStep = d === 0 || d === 1;
           const segMap = isHorizStep ? horizOwner : vertOwner;
           const segKeyCell = d === 0 || d === 2 ? curKey : nKey;
@@ -828,16 +1190,26 @@ export function createBatchWireRouter(
 
           // Same-net trunk segments cost 1.0 (admissible with Manhattan h);
           // fresh segments running 1-cell parallel adjacent to a foreign wire get a subtle -0.10 preference (1.25 vs 1.35)
-          // so buses pack neatly side-by-side without ever causing extra bends or detours.
+          // so buses pack neatly side-by-side, while 1-cell parallel shadow copies of the SAME net are heavily penalized!
           let stepCost: number;
           if (sameNetSeg) {
             stepCost = SAME_NET_STEP_COST;
           } else if (!foreignSeg) {
             const adjDelta = isHorizStep ? 1 : COORD_STRIDE;
-            const adjForeignParallel =
-              isForeign(segMap, segKeyCell - adjDelta, netId) ||
-              isForeign(segMap, segKeyCell + adjDelta, netId);
-            stepCost = adjForeignParallel ? PARALLEL_ADJ_STEP_COST : EMPTY_STEP_COST;
+            const adjSameParallel =
+              isSameExclusive(segMap, segKeyCell - adjDelta, netId) ||
+              isSameExclusive(segMap, segKeyCell + adjDelta, netId);
+            const onTerminalStub = isHorizStep
+              ? nx === gx1 || curGx === gx1 || nx === gx0 || curGx === gx0
+              : ny === gy1 || curGy === gy1 || ny === gy0 || curGy === gy0;
+            if (adjSameParallel && !onTerminalStub) {
+              stepCost = EMPTY_STEP_COST + SAME_NET_PARALLEL_ADJ_PENALTY;
+            } else {
+              const adjForeignParallel =
+                isForeign(segMap, segKeyCell - adjDelta, netId) ||
+                isForeign(segMap, segKeyCell + adjDelta, netId);
+              stepCost = adjForeignParallel ? PARALLEL_ADJ_STEP_COST : EMPTY_STEP_COST;
+            }
           } else {
             stepCost = EMPTY_STEP_COST;
           }
@@ -874,9 +1246,9 @@ export function createBatchWireRouter(
         }
       }
 
-      let pts: Point[];
+      let gridPts: Point[];
       if (foundState !== -1 && bestCost[foundState] < BLOCKED_PENALTY) {
-        const gridPts: Point[] = [];
+        gridPts = [];
         let curSt = foundState;
         while (curSt !== -1) {
           const cell = Math.trunc(curSt / 5);
@@ -886,12 +1258,10 @@ export function createBatchWireRouter(
           curSt = parentState[curSt];
         }
         gridPts.reverse();
-        pts = simplifyPolyline([start, ...gridPts, end]);
       } else {
-        pts = buildFallbackRoute();
+        gridPts = buildFallbackRoute();
       }
-      recordWirePoints(pts, netId);
-      return pts;
+      return finalizeGridRoute(gridPts);
     },
   };
 }

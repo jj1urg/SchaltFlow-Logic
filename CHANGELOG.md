@@ -6,6 +6,16 @@
 
 ---
 
+## 2026-12-21 — v0.33-r1.0 同一ネット・シュタイナー木配線刷新（閉ループ・平行二重線解消＆CLK/RST直線化）
+
+### 実施内容
+
+- **マルチソース・シュタイナー木ルーティング導入** (`src/core/routing.ts`, `src/core/hdl.ts`, `tests/routing_steiner_tree.test.ts`):
+  - `createBatchWireRouter` にネットごとの根付きシュタイナー木（`NetTree`）と木接合（`spliceAndRecordOnNetTree`）を導入し、同一ネットの分枝・再合流による矩形閉ループ（$\beta_1$）を数学的にゼロ化しました。
+  - 同一ネットの 1 グリッド隣を走る平行シャドウ配線に強いペナルティ（`SAME_NET_PARALLEL_ADJ_PENALTY`）を課し、通常マルチシンクネットを最遠シンク先行（スパイン優先）で配線することで平行二重線を抑止しました。
+  - 直線優先度を引き上げ（`BEND_PENALTY = 4.0`, `FOREIGN_CROSSING_PENALTY = 1.0`）、さらに `clk`/`rst` 等のグローバルネットは最寄りの障害物ゼロ水平コリドーを優先探索して全シンクを 1 本の共有水平バスレールへ統一しました。
+  - HDL バッチ配線の `netKey` をドライバピン基準（`${fromRef.gateId}:${fromRef.pinId}`）へ統一しました。
+
 ## 2026-12-21 — v0.33-r0.0 空白なしビット幅宣言・ネスト case・構造体一括代入修正＆HDLプロジェクトツリー標準化
 
 ### 実施内容

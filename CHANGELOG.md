@@ -6,6 +6,20 @@
 
 ---
 
+## 2026-12-21 — v0.32-r0.0 Digital パーサー由来 SystemVerilog 合成機能 8 項目の一括移植
+
+### 実施内容
+
+- **プリプロセッサ＆前段エラボレーション基盤の新設** (`src/core/hdlPreprocess.ts`, `src/core/hdl.ts`, `src/core/hdlDiagnostics.ts`, `tests/hdl_digital_port_features.test.ts`):
+  - **プリプロセッサ展開**: 値マクロ・引数付き関数マクロ（`` `define NAME(a, b) ``）・`\` 継続行・ネストした `` `ifdef `` / `` `ifndef `` / `` `elsif `` / `` `else `` / `` `endif ``・`` `undef ``・複数ファイル間 `` `include `` に対応しました。
+  - **構造的 `generate ... endgenerate` / `genvar`**: `generate for`（サブモジュール配列展開・インスタンス名自動一意化）・`generate if / else if / else`・`generate case` をモジュールパラメータでエラボレーション展開できるようにしました。
+  - **純粋な組合せ `function ... endfunction` のインライン展開**: モジュール内・`package` 内の純粋関数（ローカル変数・`if/else`・`case`・`for`・`return`・関数名代入・非 ANSI 引数）を式展開してゲート合成および `localparam` 評価へ統合し、診断でも非合成関数のみハイライトするようにしました。
+  - **`interface ... endinterface` & `modport` 合成**: パラメータ付き `interface` のインスタンス化・`modport` に基づく入出力ポート群の自動生成・モジュール間バンドル接続に対応しました。
+  - **`inside` 集合包含演算子**: 値リスト・範囲 `[lo:hi]`・ワイルドカード（`4'b11??` 等）・`typedef enum` 併用を比較器＋OR ゲートへ合成できるようにしました。
+  - **暗黙ポート接続 `.*`**: 明示接続と併用しつつ、残りの同名ポート・ポートグループを親モジュールのローカル信号へ自動結線できるようにしました。
+  - **`$bits(...)` の静的定数評価**: `typedef struct` / `enum`・宣言済みポート／信号・ビットスライスの幅をポート幅・`localparam`・式内で評価し、定数パラメータのビットスライス畳み込みにも対応しました。
+  - **`$readmemh` / `$readmemb` による ROM 初期化**: `.hex` / `.mem` / `.mif` ファイルを受け入れ、`initial` ブロック内の `$readmemh` / `$readmemb`（コメント・`_`・`@addr`・開始/終了アドレス指定対応）からネイティブ `ROM` ゲートを初期化できるようにしました。
+
 ## 2026-12-20 — v0.31-r0.1 SEO / AI 検索向け構造化データ・canonical・noscript 概要を追加
 
 ### 実施内容

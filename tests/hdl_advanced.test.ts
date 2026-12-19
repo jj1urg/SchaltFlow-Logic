@@ -1603,7 +1603,8 @@ endmodule`;
     expect(importMs).toBeLessThan(3000);
     expect(top.gates.length).toBeGreaterThan(200);
     expect(top.wires.length).toBeGreaterThan(400);
-    expect(res.warnings.some((w) => w.includes('lut'))).toBe(true);
+    // Pure combinational `function signed [15:0] lut` is now inlined and synthesized without warnings
+    expect(res.warnings.some((w) => w.includes('lut'))).toBe(false);
 
     // Ensure crossing/junction detection & simulation stay responsive on large wire counts
     const t1 = Date.now();

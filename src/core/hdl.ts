@@ -9,6 +9,17 @@ import {
   GRID_SIZE,
   snapToGrid,
 } from './catalog';
+import {
+  expandGenerateBlocks,
+  expandInsideExpressions,
+  extractPureFunctions,
+  extractSvInterfaces,
+  inlinePureFunctionCalls,
+  parseReadmemData,
+  preprocessHdlFiles,
+  type PureSvFunction,
+  type SvInterfaceDef,
+} from './hdlPreprocess';
 import { overbarToIdentString } from './labelFormat';
 import { fromLiteral, toBinString } from './logic4';
 import { createBatchWireRouter } from './routing';
@@ -253,9 +264,11 @@ export function inspectHdlSourceFile(file: HdlSourceFile): HdlFileInspection {
     clean.includes('endinterface') &&
     /\bendinterface\b/.test(clean);
   const isHeaderExt = /\.(?:svh|vh)$/i.test(file.name.trim());
+  const isMemDataExt = /\.(?:hex|mem|mif)$/i.test(file.name.trim());
   const hasHeaderDecls =
     !NON_HDL_EXT_RE.test(file.name.trim()) &&
     (isHeaderExt ||
+      isMemDataExt ||
       /(?:^|\n)[ \t]*`(?:define|include|ifdef|ifndef)\b/.test(content) ||
       /\b(?:typedef|localparam|parameter)\b/.test(clean));
 
@@ -321,7 +334,7 @@ interface ParsedPort {
 
 interface ParsedPortGroup {
   groupName: string;
-  kind: 'array' | 'struct';
+  kind: 'array' | 'struct' | 'interface';
   isPacked?: boolean;
   members: {
     portName: string;
@@ -336,6 +349,7 @@ interface ParsedInst {
   moduleName: string;
   instName: string;
   conns: { portName?: string; signal: string }[];
+  hasWildcard?: boolean;
 }
 
 interface ParsedAssign {
@@ -412,6 +426,7 @@ interface ParsedModule {
   arrayDecls?: Map<string, ArrayDeclInfo>;
   structVars?: Map<string, SvStructType>;
   structBundles?: ParsedStructBundle[];
+  interfaceInsts?: Set<string>;
   wires: Map<string, number>;
   signedNets: Set<string>;
   assigns: ParsedAssign[];
@@ -531,6 +546,44 @@ function extractOriginalModuleSources(rawSource: string): Map<string, string> {
   }
 
   return result;
+}
+
+/** Resolve `$bits(type_or_signal_or_expr)` calls to their static bit-width integer literals */
+function resolveBitsCalls(expr: string, bitWidths: Map<string, number>): string {
+  if (!/\$bits\s*\(/.test(expr)) return expr;
+  const builtinWidths: Record<string, number> = {
+    bit: 1,
+    logic: 1,
+    reg: 1,
+    wire: 1,
+    byte: 8,
+    shortint: 16,
+    int: 32,
+    integer: 32,
+    longint: 64,
+  };
+  let cur = expr;
+  for (let pass = 0; pass < 6 && /\$bits\s*\(/.test(cur); pass++) {
+    const next = cur.replace(/\$bits\s*\(([^()]+)\)/g, (full, innerRaw: string) => {
+      const inner = innerRaw.trim();
+      if (bitWidths.has(inner)) return String(bitWidths.get(inner)!);
+      if (builtinWidths[inner] !== undefined) return String(builtinWidths[inner]);
+      // Bit-select or slice like `$bits(a[3:0])`
+      const sliceM = inner.match(/^\w+\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]$/);
+      if (sliceM) {
+        return String(Math.abs(parseInt(sliceM[1], 10) - parseInt(sliceM[2], 10)) + 1);
+      }
+      // Single bit select `$bits(a[0])`
+      if (/^\w+\s*\[\s*\d+\s*\]$/.test(inner)) return '1';
+      // Sized Verilog literal like `$bits(8'hFF)`
+      const litM = inner.match(/^(\d+)'s?[bhdoBHDO]/);
+      if (litM) return litM[1];
+      return full;
+    });
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
 }
 
 /** Safely evaluate constant integer expressions like "4", "WIDTH-1", "N / 2", "$clog2(RATIO)", "-17'sd32768" without eval */
@@ -2300,6 +2353,7 @@ function extractInitialMemoryContents(
   candidates: Map<string, { elemWidth: number; size: number }>,
   params: Map<string, number>,
   memInitMap: Map<string, number[]>,
+  rawFileByName?: Map<string, string>,
 ): void {
   if (candidates.size === 0) return;
   const re = /\binitial\b/g;
@@ -2309,6 +2363,39 @@ function extractInitialMemoryContents(
     if (!blk) continue;
     re.lastIndex = blk.end;
     const expanded = unrollForLoops(blk.inner, params, 0, 256);
+
+    // Support `$readmemh("file.hex", mem [, start [, end]]);` and `$readmemb(...)`
+    if (rawFileByName && rawFileByName.size > 0) {
+      const rmemRe =
+        /\$(readmemh|readmemb)\s*\(\s*"([^"]+)"\s*,\s*(\w+)(?:\s*,\s*([^,)]+))?(?:\s*,\s*([^)]+))?\s*\)\s*;/g;
+      let rm: RegExpExecArray | null;
+      while ((rm = rmemRe.exec(expanded)) !== null) {
+        const radix: 2 | 16 = rm[1] === 'readmemb' ? 2 : 16;
+        const filePath = rm[2].trim().replace(/\\/g, '/');
+        const baseName = filePath.split('/').pop() ?? filePath;
+        const memName = rm[3];
+        const info = candidates.get(memName);
+        const fileContent = rawFileByName.get(filePath) ?? rawFileByName.get(baseName);
+        if (!info || !fileContent) continue;
+        const startAddr = rm[4] ? (evalParamExpr(rm[4].trim(), params) ?? undefined) : undefined;
+        const endAddr = rm[5] ? (evalParamExpr(rm[5].trim(), params) ?? undefined) : undefined;
+        const entries = parseReadmemData(
+          fileContent,
+          radix,
+          info.size,
+          info.elemWidth,
+          startAddr,
+          endAddr,
+        );
+        const arr = memInitMap.get(memName);
+        if (arr) {
+          for (const e of entries) {
+            if (e.addr >= 0 && e.addr < arr.length) arr[e.addr] = e.value;
+          }
+        }
+      }
+    }
+
     const assignRe = /\b(\w+)\s*\[([^\]]+)\]\s*(?:<=|=(?!=))\s*([^;]+);/g;
     let am: RegExpExecArray | null;
     while ((am = assignRe.exec(expanded)) !== null) {
@@ -2333,6 +2420,9 @@ function parseModules(
   sharedParams?: Map<string, number>,
   knownPackages?: Set<string>,
   sharedConstArrays?: Map<string, ConstMemArray>,
+  sharedFunctions?: Map<string, PureSvFunction>,
+  sharedInterfaces?: Map<string, SvInterfaceDef>,
+  rawFileByName?: Map<string, string>,
 ): ParsedModule[] {
   let cleanRaw = stripCommentsAndDirectives(source);
   const pkgSet = new Set<string>(knownPackages);
@@ -2345,19 +2435,28 @@ function parseModules(
   const fileEnums = new Map<string, SvEnumType>(sharedEnums);
   const fileStructs = new Map<string, SvStructType>(sharedStructs);
   const fileConstArrays = new Map<string, ConstMemArray>(sharedConstArrays);
-  // Pre-scan top-level / package-level parameter/localparam definitions & constant ROM arrays in this file
+  const fileFunctions = new Map<string, PureSvFunction>(sharedFunctions);
+  const fileInterfaces = new Map<string, SvInterfaceDef>(sharedInterfaces);
+  // Pre-scan top-level / package-level parameter/localparam definitions, functions, interfaces, & constant ROM arrays in this file
   {
     const topParamRe =
       /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?([^;]+);/g;
     const withoutModules = cleanRaw.replace(/\bmodule\b[\s\S]*?\bendmodule\b/g, ' ');
+    for (const [fnName, fnDef] of extractPureFunctions(withoutModules).entries()) {
+      fileFunctions.set(fnName, fnDef);
+    }
+    for (const [ifName, ifDef] of extractSvInterfaces(withoutModules).entries()) {
+      fileInterfaces.set(ifName, ifDef);
+    }
     let tpm: RegExpExecArray | null;
     while ((tpm = topParamRe.exec(withoutModules)) !== null) {
       for (const entry of splitTopLevel(tpm[1], ',')) {
         const eqIdx = findTopLevelAssignEq(entry);
         if (eqIdx === -1) continue;
         const pName = entry.slice(0, eqIdx).trim();
-        const pExpr = entry.slice(eqIdx + 1).trim();
+        const pExprRaw = entry.slice(eqIdx + 1).trim();
         if (!/^\w+$/.test(pName)) continue;
+        const pExpr = inlinePureFunctionCalls(pExprRaw, fileFunctions, fileParams, evalParamExpr);
         const val = evalParamExpr(pExpr, fileParams);
         if (val !== null) fileParams.set(pName, val);
       }
@@ -2385,22 +2484,12 @@ function parseModules(
 
     const enumTypes = new Map<string, SvEnumType>(fileEnums);
     const structTypes = new Map<string, SvStructType>(fileStructs);
-    const rawBody = extractSvTypeDefs(rawBodyOriginal, params, enumTypes, structTypes);
+    let rawBody = extractSvTypeDefs(rawBodyOriginal, params, enumTypes, structTypes);
 
-    // Pre-scan body parameter / localparam declarations (including comma-separated lists & `signed` / `unsigned`)
-    const paramBodyRegex =
-      /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?([^;]+);/g;
-    let pm: RegExpExecArray | null;
-    while ((pm = paramBodyRegex.exec(rawBody)) !== null) {
-      for (const entry of splitTopLevel(pm[1], ',')) {
-        const eqIdx = findTopLevelAssignEq(entry);
-        if (eqIdx === -1) continue;
-        const pName = entry.slice(0, eqIdx).trim();
-        const pExpr = entry.slice(eqIdx + 1).trim();
-        if (!/^\w+$/.test(pName)) continue;
-        const val = evalParamExpr(pExpr, params);
-        if (val !== null) params.set(pName, val);
-      }
+    // Collect pure combinational functions (package/file + module-local) BEFORE stripping non-synth blocks
+    const modFunctions = new Map<string, PureSvFunction>(fileFunctions);
+    for (const [fnName, fnDef] of extractPureFunctions(rawBody).entries()) {
+      modFunctions.set(fnName, fnDef);
     }
 
     const portMap = new Map<string, ParsedPort>();
@@ -2410,11 +2499,124 @@ function parseModules(
     const arrayDecls = new Map<string, ArrayDeclInfo>();
     const structVars = new Map<string, SvStructType>();
     const structBundles: ParsedStructBundle[] = [];
+    const interfaceVars = new Map<string, { def: SvInterfaceDef; signalNames: string[] }>();
+    const interfaceInsts = new Set<string>();
     const packedBundleByVar = new Map<string, string>();
     const unpackedBundleByVar = new Map<string, string>();
     const assigns: ParsedAssign[] = [];
     const ffs: ParsedFF[] = [];
     const latches: ParsedLatch[] = [];
+
+    const buildBitWidthLookup = (): Map<string, number> => {
+      const bw = new Map<string, number>();
+      for (const [k, et] of enumTypes.entries()) bw.set(k, et.bitWidth);
+      for (const [k, st] of structTypes.entries()) bw.set(k, st.totalWidth);
+      for (const [k, p] of portMap.entries()) bw.set(k, p.bitWidth);
+      for (const [k, w] of wires.entries()) bw.set(k, w);
+      for (const [k, st] of structVars.entries()) bw.set(k, st.totalWidth);
+      for (const [k, g] of portGroups.entries()) {
+        bw.set(
+          k,
+          g.members.reduce((acc, mem) => acc + mem.bitWidth, 0),
+        );
+      }
+      return bw;
+    };
+
+    const evalWithBits = (expr: string, p: Map<string, number>): number | null => {
+      const withFn = inlinePureFunctionCalls(expr, modFunctions, p, evalParamExpr);
+      const withBits = resolveBitsCalls(withFn, buildBitWidthLookup());
+      return evalParamExpr(withBits, p);
+    };
+
+    const resolveInterfaceParams = (
+      ifaceDef: SvInterfaceDef,
+      overrideRaw?: string,
+    ): Map<string, number> => {
+      const iParams = new Map<string, number>(params);
+      for (const p of ifaceDef.params) {
+        const v = evalWithBits(p.defaultExpr, iParams);
+        if (v !== null) iParams.set(p.name, v);
+      }
+      if (overrideRaw && overrideRaw.trim()) {
+        const entries = splitTopLevel(overrideRaw, ',');
+        entries.forEach((entry, idx) => {
+          const named = entry.trim().match(/^\.(\w+)\s*\(([\s\S]*)\)$/);
+          if (named) {
+            const v = evalWithBits(named[2].trim(), params);
+            if (v !== null) iParams.set(named[1], v);
+          } else if (ifaceDef.params[idx]) {
+            const v = evalWithBits(entry.trim(), params);
+            if (v !== null) iParams.set(ifaceDef.params[idx].name, v);
+          }
+        });
+      }
+      return iParams;
+    };
+
+    const registerInterfacePort = (
+      ifaceDef: SvInterfaceDef,
+      modportName: string | undefined,
+      portName: string,
+    ) => {
+      const iParams = resolveInterfaceParams(ifaceDef);
+      const mp = modportName ? ifaceDef.modports.get(modportName) : undefined;
+      const members: ParsedPortGroup['members'] = [];
+      const sigNames: string[] = [];
+      const sigsToExport = mp
+        ? ifaceDef.signals.filter((s) => mp.dirs.has(s.name))
+        : ifaceDef.signals;
+      for (const sig of sigsToExport) {
+        const dir: 'in' | 'out' | 'inout' = mp?.dirs.get(sig.name) ?? 'inout';
+        const bw = parseWidthSpec(sig.widthExpr, iParams);
+        const elemNet = `${portName}__${sig.name}`;
+        const displayLabel = `${portName}.${sig.name}`;
+        portMap.set(elemNet, {
+          name: elemNet,
+          displayLabel,
+          dir,
+          bitWidth: bw,
+        });
+        if (sig.signed) signedNets.add(elemNet);
+        members.push({
+          portName: elemNet,
+          displayLabel,
+          dir,
+          bitWidth: bw,
+          fieldName: sig.name,
+        });
+        sigNames.push(sig.name);
+      }
+      portGroups.set(portName, {
+        groupName: portName,
+        kind: 'interface',
+        members,
+      });
+      interfaceVars.set(portName, { def: ifaceDef, signalNames: sigNames });
+    };
+
+    // Pre-scan body parameter / localparam declarations (including comma-separated lists, pure functions, & $bits)
+    const scanBodyParams = (text: string) => {
+      const paramBodyRegex =
+        /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?([^;]+);/g;
+      let pm: RegExpExecArray | null;
+      while ((pm = paramBodyRegex.exec(text)) !== null) {
+        for (const entry of splitTopLevel(pm[1], ',')) {
+          const eqIdx = findTopLevelAssignEq(entry);
+          if (eqIdx === -1) continue;
+          const pName = entry.slice(0, eqIdx).trim();
+          const pExpr = entry.slice(eqIdx + 1).trim();
+          if (!/^\w+$/.test(pName)) continue;
+          const val = evalWithBits(pExpr, params);
+          if (val !== null) params.set(pName, val);
+        }
+      }
+    };
+    scanBodyParams(rawBody);
+
+    // Structural `generate ... endgenerate` / `genvar` elaboration (before stripping & statement extraction!)
+    rawBody = expandGenerateBlocks(rawBody, params, evalWithBits);
+    scanBodyParams(rawBody);
 
     const ensureStructPackNet = (varName: string): string => {
       // If `varName` was itself driven by an unpack bundle, reuse its bundled bus net directly!
@@ -2603,6 +2805,15 @@ function parseModules(
         // Strip type qualifiers (`wire`, `reg`, `logic`, `bit`, `signed`, `unsigned`)
         rest = rest.replace(/^(?:(?:wire|reg|logic|bit|signed|unsigned)\s+)+/, '').trim();
 
+        // Check interface / modport port: `stream_if.master m_bus` or `stream_if bus`
+        const ifacePortM = rest.match(/^(\w+)(?:\.(\w+))?\s+(\w+)$/);
+        if (ifacePortM && fileInterfaces.has(ifacePortM[1])) {
+          const ifaceDef = fileInterfaces.get(ifacePortM[1])!;
+          registerInterfacePort(ifaceDef, ifacePortM[2], ifacePortM[3]);
+          curCustomType = null;
+          continue;
+        }
+
         // Check custom typedef enum / struct port type: `state_t st` or `pkt_t a`
         const customPortM = rest.match(/^(\w+)\s+(\w+)\s*((?:\[[^\]]+\]\s*)*)$/);
         if (customPortM && (enumTypes.has(customPortM[1]) || structTypes.has(customPortM[1]))) {
@@ -2648,9 +2859,10 @@ function parseModules(
         // Match optional packed dims before name, name, and optional unpacked dims after name
         const declM = rest.match(/^((?:\[[^\]]+\]\s*)*)(\w+)\s*((?:\[[^\]]+\]\s*)*)$/);
         if (declM) {
-          const packedPart = declM[1].trim();
+          const bwLookup = buildBitWidthLookup();
+          const packedPart = resolveBitsCalls(declM[1].trim(), bwLookup);
           const portName = declM[2];
-          const unpackedPart = declM[3].trim();
+          const unpackedPart = resolveBitsCalls(declM[3].trim(), bwLookup);
           if (packedPart) curPackedStr = packedPart;
           registerPortDecl(
             curDir ?? 'in',
@@ -2663,8 +2875,79 @@ function parseModules(
       }
     }
 
+    // Re-scan body params now that header ports are registered (enables `$bits(port_name)` in localparams!)
+    scanBodyParams(rawBody);
+
     // 1. Strip non-synthesizable statements (assert, initial, final, task, function, $display, etc.)
     let synthBody = stripNonSynthesizable(rawBody);
+
+    // 1a. Inline pure combinational functions, expand `inside` operator, & resolve `$bits(...)`
+    if (modFunctions.size > 0) {
+      synthBody = inlinePureFunctionCalls(synthBody, modFunctions, params, evalWithBits);
+    }
+    synthBody = expandInsideExpressions(synthBody);
+    synthBody = resolveBitsCalls(synthBody, buildBitWidthLookup());
+
+    // 1a-ii. Extract interface instantiations (`stream_if #(.W(4)) link_if ();`) & rewrite `iface.sig` -> `iface__sig`
+    if (fileInterfaces.size > 0) {
+      const ifaceNamesPattern = Array.from(fileInterfaces.keys()).join('|');
+      const ifaceInstRe = new RegExp(
+        `(^|[;\\n]\\s*)(${ifaceNamesPattern})(?:\\s*#\\s*\\(([\\s\\S]*?)\\)\\s*|\\s+)(\\w+)\\s*\\(([\\s\\S]*?)\\)\\s*;`,
+        'g',
+      );
+      synthBody = synthBody.replace(
+        ifaceInstRe,
+        (
+          _full,
+          lead: string,
+          ifName: string,
+          paramOverrides: string | undefined,
+          instName: string,
+          portConnsRaw: string,
+        ) => {
+          const ifaceDef = fileInterfaces.get(ifName);
+          if (!ifaceDef) return _full;
+          const iParams = resolveInterfaceParams(ifaceDef, paramOverrides);
+          const sigNames: string[] = [];
+          for (const sig of ifaceDef.signals) {
+            const bw = parseWidthSpec(sig.widthExpr, iParams);
+            const flatNet = `${instName}__${sig.name}`;
+            wires.set(flatNet, bw);
+            if (sig.signed) signedNets.add(flatNet);
+            sigNames.push(sig.name);
+          }
+          interfaceVars.set(instName, { def: ifaceDef, signalNames: sigNames });
+          interfaceInsts.add(instName);
+          // Bind any interface header ports like `stream_if u_if (.clk(clk));`
+          const trimmedConns = portConnsRaw.trim();
+          if (trimmedConns) {
+            const connEntries = splitTopLevel(trimmedConns, ',');
+            connEntries.forEach((ce, idx) => {
+              const named = ce.trim().match(/^\.(\w+)\s*\(([\s\S]*)\)$/);
+              if (named) {
+                assigns.push({ lhs: `${instName}__${named[1]}`, rhs: named[2].trim() || named[1] });
+              } else if (ifaceDef.headerPorts[idx]) {
+                assigns.push({
+                  lhs: `${instName}__${ifaceDef.headerPorts[idx].name}`,
+                  rhs: ce.trim(),
+                });
+              }
+            });
+          }
+          return `${lead} `;
+        },
+      );
+    }
+    if (interfaceVars.size > 0) {
+      for (const [varName, info] of interfaceVars.entries()) {
+        if (info.signalNames.length === 0) continue;
+        const sigAlt = info.signalNames.join('|');
+        synthBody = synthBody.replace(
+          new RegExp(`(?<!\\.)\\b${varName}\\s*\\.\\s*(${sigAlt})\\b`, 'g'),
+          `${varName}__$1`,
+        );
+      }
+    }
 
     // 1b. Pre-scan wire/logic/reg declarations (including 1D/2D unpacked arrays, SV `[N]` dims, inline `'{...}` init, & `signed` flags)
     const preDeclRe =
@@ -2811,7 +3094,7 @@ function parseModules(
         const c = candidateMems.get(nm)!;
         inferredCandidates.set(nm, { elemWidth: c.elemWidth, size: c.size });
       }
-      extractInitialMemoryContents(rawBody, inferredCandidates, params, memInitMap);
+      extractInitialMemoryContents(rawBody, inferredCandidates, params, memInitMap, rawFileByName);
 
       // Extract synchronous RAM writes from clocked always_ff / always @(posedge/negedge ...) blocks
       const writesByMem = new Map<
@@ -3224,6 +3507,7 @@ function parseModules(
         const instName = instMatch[2];
         const portList = instMatch[3].trim();
         const conns: { portName?: string; signal: string }[] = [];
+        let hasWildcard = false;
         if (portList) {
           let depth = 0;
           let buf = '';
@@ -3244,15 +3528,17 @@ function parseModules(
             const named = rc.match(/^\.(\w+)\s*\(\s*([\s\S]*?)\s*\)$/);
             if (named) {
               conns.push({ portName: named[1], signal: named[2] || named[1] });
+            } else if (rc === '.*') {
+              hasWildcard = true;
             } else if (/^\.\w+$/.test(rc)) {
               const nm = rc.slice(1);
               conns.push({ portName: nm, signal: nm });
-            } else if (rc && rc !== '.*') {
+            } else if (rc) {
               conns.push({ signal: rc });
             }
           }
         }
-        instances.push({ moduleName: targetMod, instName, conns });
+        instances.push({ moduleName: targetMod, instName, conns, hasWildcard });
         continue;
       }
     }
@@ -3265,6 +3551,7 @@ function parseModules(
       arrayDecls,
       structVars,
       structBundles,
+      interfaceInsts,
       wires,
       signedNets,
       assigns,
@@ -4111,6 +4398,13 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
   // Bit-select or part-select `sig[idx]` / `sig[hi:lo]` / `sig[base +: w]` / `sig[base -: w]` -> synthesize SPLITTER!
   const slice = parseSliceExpr(expr, ctx.params);
   if (slice) {
+    if (ctx.params.has(slice.base) && !ctx.netWidths.has(slice.base)) {
+      const pVal = ctx.params.get(slice.base)!;
+      const w = slice.hi - slice.lo + 1;
+      const mask = w >= 32 ? 0xffffffff : (1 << w) - 1;
+      const sliced = ((pVal >>> slice.lo) & mask) >>> 0;
+      return memo(getOrCreateConstNet(w, String(sliced), String(sliced), ctx));
+    }
     return memo(synthesizeSlice(slice.base, slice.hi, slice.lo, ctx));
   }
 
@@ -5914,66 +6208,25 @@ export function importVerilogFilesToCircuits(
     hdlFileName?: string;
   }
 
-  // Pre-process multi-file `` `include ``, `` `define `` object-like macros, and shared package/header definitions!
-  const fileByName = new Map<string, string>();
+  // Pre-process multi-file `` `include ``, `` `define `` (object & function macros), `` `ifdef ``/`` `elsif ``/`` `else ``/`` `endif ``, and `` `undef ``!
+  const rawFileByName = new Map<string, string>();
   for (const file of validFiles) {
     const norm = file.name.trim().replace(/\\/g, '/');
     if (norm) {
-      fileByName.set(norm, file.content);
+      rawFileByName.set(norm, file.content);
       const base = norm.split('/').pop();
-      if (base && !fileByName.has(base)) fileByName.set(base, file.content);
+      if (base && !rawFileByName.has(base)) rawFileByName.set(base, file.content);
     }
   }
-  const expandIncludes = (src: string, seen: Set<string>, depth = 0): string => {
-    if (depth > 8) return src;
-    return src.replace(/^[ \t]*`include\s+"([^"]+)"[^\n]*/gm, (full, incPath: string) => {
-      const norm = incPath.trim().replace(/\\/g, '/');
-      const base = norm.split('/').pop() ?? norm;
-      const target = fileByName.get(norm) ?? fileByName.get(base);
-      if (!target || seen.has(base)) return full;
-      const nextSeen = new Set(seen);
-      nextSeen.add(base);
-      return expandIncludes(target, nextSeen, depth + 1);
-    });
-  };
-  const includeExpanded = validFiles.map((file) => {
-    const base = file.name.trim().replace(/\\/g, '/').split('/').pop() ?? '';
-    return expandIncludes(file.content, new Set(base ? [base] : []));
-  });
+  const preprocessedFiles = preprocessHdlFiles(validFiles, warnings);
 
-  // Collect simple object-like `` `define NAME VALUE `` macros across all valid files
-  const macros = new Map<string, string>();
-  for (const text of includeExpanded) {
-    const noBlockComments = text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '');
-    const defRe = /^[ \t]*`define\s+([a-zA-Z_]\w*)(?!\()[ \t]+([^\n]+)$/gm;
-    let dm: RegExpExecArray | null;
-    while ((dm = defRe.exec(noBlockComments)) !== null) {
-      macros.set(dm[1], dm[2].trim());
-    }
-  }
-  const expandMacros = (text: string): string => {
-    if (macros.size === 0) return text;
-    let out = text;
-    for (let pass = 0; pass < 4; pass++) {
-      let changed = false;
-      for (const [mName, mVal] of macros.entries()) {
-        const next = out.replace(new RegExp(`\`${mName}\\b`, 'g'), mVal);
-        if (next !== out) {
-          out = next;
-          changed = true;
-        }
-      }
-      if (!changed) break;
-    }
-    return out;
-  };
-  const preprocessedFiles = includeExpanded.map(expandMacros);
-
-  // Pre-scan shared package/header parameters, enums, structs, and package names across all files
+  // Pre-scan shared package/header parameters, enums, structs, functions, interfaces, and package names across all files
   const sharedEnums = new Map<string, SvEnumType>();
   const sharedStructs = new Map<string, SvStructType>();
   const sharedParams = new Map<string, number>();
   const sharedConstArrays = new Map<string, ConstMemArray>();
+  const sharedFunctions = new Map<string, PureSvFunction>();
+  const sharedInterfaces = new Map<string, SvInterfaceDef>();
   const knownPackages = new Set<string>();
   const topParamRe =
     /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s+)?([^;]+);/g;
@@ -5982,14 +6235,26 @@ export function importVerilogFilesToCircuits(
     for (const pm of cleanText.matchAll(/\bpackage\s+(\w+)\b/g)) knownPackages.add(pm[1]);
     for (const im of cleanText.matchAll(/\bimport\s+(\w+)\s*::/g)) knownPackages.add(im[1]);
     const withoutModules = cleanText.replace(/\bmodule\b[\s\S]*?\bendmodule\b/g, ' ');
+    for (const [fnName, fnDef] of extractPureFunctions(withoutModules).entries()) {
+      sharedFunctions.set(fnName, fnDef);
+    }
+    for (const [ifName, ifDef] of extractSvInterfaces(withoutModules).entries()) {
+      sharedInterfaces.set(ifName, ifDef);
+    }
     let tpm: RegExpExecArray | null;
     while ((tpm = topParamRe.exec(withoutModules)) !== null) {
       for (const entry of splitTopLevel(tpm[1], ',')) {
         const eqIdx = findTopLevelAssignEq(entry);
         if (eqIdx === -1) continue;
         const pName = entry.slice(0, eqIdx).trim();
-        const pExpr = entry.slice(eqIdx + 1).trim();
+        const pExprRaw = entry.slice(eqIdx + 1).trim();
         if (!/^\w+$/.test(pName)) continue;
+        const pExpr = inlinePureFunctionCalls(
+          pExprRaw,
+          sharedFunctions,
+          sharedParams,
+          evalParamExpr,
+        );
         const val = evalParamExpr(pExpr, sharedParams);
         if (val !== null) sharedParams.set(pName, val);
       }
@@ -6013,6 +6278,9 @@ export function importVerilogFilesToCircuits(
       sharedParams,
       knownPackages,
       sharedConstArrays,
+      sharedFunctions,
+      sharedInterfaces,
+      rawFileByName,
     );
     const origMap = extractOriginalModuleSources(file.content);
     const trimmedFile = file.content.trim();
@@ -6693,6 +6961,7 @@ export function importVerilogFilesToCircuits(
       ...(pm.portGroups ? pm.portGroups.keys() : []),
       ...(pm.arrayDecls ? pm.arrayDecls.keys() : []),
       ...(pm.structVars ? pm.structVars.keys() : []),
+      ...(pm.interfaceInsts ? pm.interfaceInsts.values() : []),
       ...pm.wires.keys(),
       ...pm.params.keys(),
     ]);
@@ -6737,35 +7006,49 @@ export function importVerilogFilesToCircuits(
         }
       };
 
+      const connectedPinNames = new Set<string>();
+      const connectedGroupNames = new Set<string>();
+
+      const connectGroupToSignal = (group: ParsedPortGroup, sigTrim: string) => {
+        connectedGroupNames.add(group.groupName);
+        const parentGroup = pm.portGroups?.get(sigTrim);
+        const parentArr = pm.arrayDecls?.get(sigTrim);
+        let bitOffset = 0;
+        group.members.forEach((member, mIdx) => {
+          const mPin = pins.find((p) => p.name === member.displayLabel);
+          if (!mPin) return;
+          connectedPinNames.add(mPin.name);
+          let mappedSig: string;
+          if (parentGroup && member.fieldName) {
+            const matchedParent = parentGroup.members.find(
+              (pm2) => pm2.fieldName === member.fieldName,
+            );
+            mappedSig = matchedParent ? matchedParent.portName : `${sigTrim}__${member.fieldName}`;
+          } else if (parentGroup && parentGroup.members[mIdx]) {
+            mappedSig = parentGroup.members[mIdx].portName;
+          } else if (parentArr && parentArr.dims.length === 1) {
+            const [plo] = parentArr.dims[0];
+            mappedSig = `${sigTrim}__${plo + mIdx}`;
+          } else if ((group.kind === 'struct' || group.kind === 'interface') && member.fieldName) {
+            mappedSig = `${sigTrim}__${member.fieldName}`;
+          } else {
+            // Flat packed vector connected to expanded packed array/struct port -> slice
+            const hi = bitOffset + member.bitWidth - 1;
+            mappedSig = `${sigTrim}[${hi}:${bitOffset}]`;
+          }
+          bitOffset += member.bitWidth;
+          connectSinglePin(mPin, mappedSig);
+        });
+      };
+
       inst.conns.forEach((conn, cIdx) => {
         const sigTrim = conn.signal.trim();
         if (!sigTrim) return;
 
-        // Expand grouped array / struct port connections (e.g. `.in_arr(src_arr)` or `.pkt(my_pkt)`)
+        // Expand grouped array / struct / interface port connections (e.g. `.in_arr(src_arr)`, `.pkt(my_pkt)`, `.m_bus(link_if)`)
         const group = conn.portName ? targetGroups?.get(conn.portName) : undefined;
         if (group) {
-          const parentGroup = pm.portGroups?.get(sigTrim);
-          const parentArr = pm.arrayDecls?.get(sigTrim);
-          let bitOffset = 0;
-          group.members.forEach((member, mIdx) => {
-            const mPin = pins.find((p) => p.name === member.displayLabel);
-            if (!mPin) return;
-            let mappedSig: string;
-            if (parentGroup && parentGroup.members[mIdx]) {
-              mappedSig = parentGroup.members[mIdx].portName;
-            } else if (parentArr && parentArr.dims.length === 1) {
-              const [plo] = parentArr.dims[0];
-              mappedSig = `${sigTrim}__${plo + mIdx}`;
-            } else if (group.kind === 'struct' && member.fieldName) {
-              mappedSig = `${sigTrim}__${member.fieldName}`;
-            } else {
-              // Flat packed vector connected to expanded packed array/struct port -> slice
-              const hi = bitOffset + member.bitWidth - 1;
-              mappedSig = `${sigTrim}[${hi}:${bitOffset}]`;
-            }
-            bitOffset += member.bitWidth;
-            connectSinglePin(mPin, mappedSig);
-          });
+          connectGroupToSignal(group, sigTrim);
           return;
         }
 
@@ -6782,6 +7065,7 @@ export function importVerilogFilesToCircuits(
           warnOnce(ctx, `inst-bad-port:${inst.instName}:${conn.portName ?? cIdx}`, msg);
           return;
         }
+        connectedPinNames.add(pin.name);
 
         // Warn when an instantiated port connects to a signal identifier not declared in the parent module
         const sigNoLit = sigTrim
@@ -6807,6 +7091,25 @@ export function importVerilogFilesToCircuits(
           : sigTrim;
         connectSinglePin(pin, sigFlattened);
       });
+
+      // SystemVerilog wildcard implicit port connection (`.*`): auto-wire remaining matching ports
+      if (inst.hasWildcard) {
+        if (targetGroups) {
+          for (const [gName, group] of targetGroups.entries()) {
+            if (connectedGroupNames.has(gName)) continue;
+            if (declaredInParent.has(gName)) {
+              connectGroupToSignal(group, gName);
+            }
+          }
+        }
+        for (const pin of pins) {
+          if (connectedPinNames.has(pin.name)) continue;
+          if (declaredInParent.has(pin.name)) {
+            connectedPinNames.add(pin.name);
+            connectSinglePin(pin, pin.name);
+          }
+        }
+      }
     }
 
     // 4b. Materialize per-bit / slice LHS assignments (`assign y[0] = ...; assign y[1] = ...;`) into merge SPLITTERs

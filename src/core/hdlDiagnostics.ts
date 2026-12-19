@@ -6,6 +6,8 @@
 
 export type HdlDiagnosticSeverity = 'error' | 'warning';
 
+import { isPureCombinationalFunctionBody } from './hdlPreprocess';
+
 export interface HdlDiagnostic {
   line: number; // 1-based line number
   severity: HdlDiagnosticSeverity;
@@ -935,7 +937,6 @@ export function findSynthesisIgnoredLines(source: string): HdlIgnoredLine[] {
   // 2. Named end-delimited non-synthesizable blocks
   const pairBlocks: [string, string, string][] = [
     ['task', 'endtask', '非合成ブロック (task)'],
-    ['function', 'endfunction', '非合成ブロック (function)'],
     ['property', 'endproperty', '検証用ブロック (property)'],
     ['sequence', 'endsequence', '検証用ブロック (sequence)'],
     ['covergroup', 'endgroup', '検証用ブロック (covergroup)'],
@@ -948,6 +949,16 @@ export function findSynthesisIgnoredLines(source: string): HdlIgnoredLine[] {
     let m: RegExpExecArray | null;
     while ((m = re.exec(code)) !== null) {
       markRange(m.index, m.index + m[0].length, reason);
+    }
+  }
+  // Only mark `function ... endfunction` as ignored when it contains non-synthesizable constructs
+  {
+    const fnRe = /\bfunction\b([\s\S]*?)\bendfunction\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = fnRe.exec(code)) !== null) {
+      if (!isPureCombinationalFunctionBody(m[1])) {
+        markRange(m.index, m.index + m[0].length, '非合成ブロック (function)');
+      }
     }
   }
 
@@ -997,9 +1008,11 @@ export function findSynthesisIgnoredLines(source: string): HdlIgnoredLine[] {
     while ((m = initRe.exec(code)) !== null) {
       const end = scanProcEnd(m.index + m[0].length);
       const body = code.slice(m.index + m[0].length, end);
-      const hasMemInitAssign = /\b[a-zA-Z_]\w*\s*\[[^\]]+\]\s*<?=?\s*/.test(body);
+      const hasMemInitAssign =
+        /\b[a-zA-Z_]\w*\s*\[[^\]]+\]\s*<?=?\s*/.test(body) ||
+        /\$(?:readmemh|readmemb)\b/.test(body);
       const hasSimConstruct =
-        /\$(?!clog2\b|bits\b|signed\b|unsigned\b|size\b|left\b|right\b|high\b|low\b)\w+/.test(
+        /\$(?!clog2\b|bits\b|signed\b|unsigned\b|size\b|left\b|right\b|high\b|low\b|readmemh\b|readmemb\b)\w+/.test(
           body,
         ) || /#\s*\d/.test(body);
       if (!hasMemInitAssign || hasSimConstruct) {

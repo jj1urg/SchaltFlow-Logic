@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { CATEGORY_LABELS, GATE_CATALOG } from '../core/catalog';
-import { buildHdlModuleTree, HdlModuleTreeNode } from '../core/hdl';
+import { buildHdlModuleTree, HdlModuleTreeNode, listNonModuleProjectFiles } from '../core/hdl';
 import { normalizeReorderSlot, reorderSlotToTarget, sortIdsByOrder } from '../core/tabs';
 import { CircuitDocument, GateCategory, GateType, ProjectDocument } from '../core/types';
 
@@ -907,6 +907,43 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                                 {tree.orphans.map((o) => renderTreeNode(o, bundle.id, 0))}
                               </div>
                             )}
+                            {(() => {
+                              const nonMods = listNonModuleProjectFiles(bundle.files);
+                              if (nonMods.length === 0) return null;
+                              return (
+                                <div className="mod-tree-orphans">
+                                  <div className="mod-tree-orphan-hdr">
+                                    パッケージ / ヘッダ ({nonMods.length})
+                                  </div>
+                                  {nonMods.map((nf) => {
+                                    const badgeText =
+                                      nf.kind === 'pkg'
+                                        ? 'PKG'
+                                        : nf.kind === 'if'
+                                          ? 'IF'
+                                          : nf.kind === 'mem'
+                                            ? 'MEM'
+                                            : 'HDR';
+                                    return (
+                                      <div
+                                        key={`${nf.fileName}-${nf.fileIndex}`}
+                                        className="mod-tree-row"
+                                        style={{ paddingLeft: 6 }}
+                                        onClick={() => onOpenHdlSource(bundle.topCircuitId)}
+                                        title={`${nf.fileName}（HDLソースパネルで開く）`}
+                                      >
+                                        <span className={`tree-nonmod-tag kind-${nf.kind}`}>
+                                          {badgeText}
+                                        </span>
+                                        <span className="mod-tree-label">
+                                          <span className="tree-mod-name">{nf.fileName}</span>
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })()}
                           </div>
                         ) : (
                           <div className="palette-items">

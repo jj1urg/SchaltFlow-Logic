@@ -6,6 +6,22 @@
 
 ---
 
+## 2026-12-21 — v0.33-r0.0 空白なしビット幅宣言・ネスト case・構造体一括代入修正＆HDLプロジェクトツリー標準化
+
+### 実施内容
+
+- **SystemVerilog 合成修正** (`src/core/hdl.ts`, `src/core/hdlPreprocess.ts`, `tests/hdl_acc_and_multifile.test.ts`):
+  - `logic[11:0]`・`logic signed[7:0]`・`wire[3:0]` のように型名直後に空白がないビット幅宣言をポート・本体宣言・関数・`interface` 全般で認識するようにしました。
+  - `always_comb` / `always_ff` 内のネストした `case ... endcase` に対する深さ追跡マッチャ（`findMatchingEndcase`）を導入し、内側 `endcase` で外側 `case` が打ち切られる不具合を修正しました。
+  - 手続きブロック内の構造体丸ごと代入（`ctrl = '0;` / `'1;` / `'{...}` / 構造体コピー）を全フィールド代入へ展開し、本体宣言の `typedef enum` 変数のビット幅も事前登録するようにしました。
+- **マルチファイル診断＆非合成ハイライト改善** (`src/core/hdlDiagnostics.ts`):
+  - `validateHdlSource` がプロジェクト内の他ファイル（`.svh` / `package` 等）の `typedef`・列挙子・`interface`・定数を参照できるようにし、誤警告を解消しました。
+  - `import pkg::*;` 等の SystemVerilog パッケージインポート行を非合成（灰色）ハイライト対象から除外し、DPI インポートのみ非合成扱いとしました。
+- **HDL ドック＆ツリー UI 改善** (`src/components/HdlDockPanel.tsx`, `src/components/ComponentPalette.tsx`, `src/styles.css`):
+  - HDL プロジェクトを持つモジュールは最初から「プロジェクト表示＋モジュール階層ツリー表示」を標準とし、下部ドック初期高さを画面高の約 40% に引き上げました。
+  - プロジェクトのファイルタブ上でダブルクリックまたは鉛筆ボタンからファイル名変更できるようにしました。
+  - ツリー下部に `パッケージ / ヘッダ`（`PKG` / `IF` / `HDR` / `MEM`）別枠を追加し、非モジュールファイルとモジュールファイル間をツリーから双方向に即座に切り替えられるようにしました。
+
 ## 2026-12-21 — v0.32-r0.0 Digital パーサー由来 SystemVerilog 合成機能 8 項目の一括移植
 
 ### 実施内容

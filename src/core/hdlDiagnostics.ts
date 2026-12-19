@@ -455,6 +455,7 @@ function checkModuleBodies(
   masked: string,
   lineOfOffset: (off: number) => number,
   diagnostics: HdlDiagnostic[],
+  companionMaskedSources: string[] = [],
 ): void {
   const modRe =
     /\bmodule\s+(\w+)\s*(?:import\s+[\s\S]*?;\s*)*(?:#\s*\(([\s\S]*?)\)\s*)?(?:\(([\s\S]*?)\)\s*)?;([\s\S]*?)\bendmodule\b/g;
@@ -474,13 +475,13 @@ function checkModuleBodies(
     }
   }
 
-  // Pre-scan `typedef enum` and `typedef struct` type names & enum member constants across the entire file
+  // Pre-scan `typedef enum`, `typedef struct`, `interface`, and top-level `parameter`/`localparam` across this file & companion project files
   const globalTypedefs = new Set<string>();
   const globalEnumMembers = new Set<string>();
-  {
+  const scanSharedDecls = (text: string) => {
     const tdEnumRe = /\btypedef\s+enum\b[\s\S]*?\{([\s\S]*?)\}\s*(\w+)\s*;/g;
     let tm: RegExpExecArray | null;
-    while ((tm = tdEnumRe.exec(masked)) !== null) {
+    while ((tm = tdEnumRe.exec(text)) !== null) {
       globalTypedefs.add(tm[2]);
       for (const item of tm[1].split(',')) {
         const im = item.trim().match(/^(\w+)/);
@@ -488,13 +489,34 @@ function checkModuleBodies(
       }
     }
     const tdStructRe = /\btypedef\s+struct\b[\s\S]*?\{[\s\S]*?\}\s*(\w+)\s*;/g;
-    while ((tm = tdStructRe.exec(masked)) !== null) {
+    while ((tm = tdStructRe.exec(text)) !== null) {
       globalTypedefs.add(tm[1]);
     }
     const tdSimpleRe = /\btypedef\s+(?!enum\b|struct\b)[^;]*?\b(\w+)\s*;/g;
-    while ((tm = tdSimpleRe.exec(masked)) !== null) {
+    while ((tm = tdSimpleRe.exec(text)) !== null) {
       globalTypedefs.add(tm[1]);
     }
+    const ifaceRe = /\binterface\s+(\w+)\b/g;
+    while ((tm = ifaceRe.exec(text)) !== null) {
+      globalTypedefs.add(tm[1]);
+    }
+    const withoutMods = text.replace(/\bmodule\b[\s\S]*?\bendmodule\b/g, ' ');
+    const topParamRe =
+      /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s*)?([^;]+);/g;
+    while ((tm = topParamRe.exec(withoutMods)) !== null) {
+      for (const item of tm[1].split(',')) {
+        const lhs = item
+          .split('=')[0]
+          .replace(/\[[^\]]*\]/g, ' ')
+          .trim();
+        const nm = lhs.match(/(\w+)\s*$/);
+        if (nm && !SV_KEYWORDS.has(nm[1])) globalEnumMembers.add(nm[1]);
+      }
+    }
+  };
+  scanSharedDecls(masked);
+  for (const comp of companionMaskedSources) {
+    scanSharedDecls(comp);
   }
 
   while ((m = modRe.exec(masked)) !== null) {
@@ -798,7 +820,10 @@ function checkModuleBodies(
  * Validate a Verilog / SystemVerilog source string and return line-numbered diagnostics
  * sorted by line number (errors first on the same line).
  */
-export function validateHdlSource(source: string): HdlDiagnostic[] {
+export function validateHdlSource(
+  source: string,
+  companionSources: string[] = [],
+): HdlDiagnostic[] {
   const diagnostics: HdlDiagnostic[] = [];
   if (!source.trim()) {
     diagnostics.push({
@@ -816,7 +841,10 @@ export function validateHdlSource(source: string): HdlDiagnostic[] {
   // Only inspect internal module bodies if overall module/delimiter structure isn't catastrophically unclosed
   const hasStructuralErr = diagnostics.some((d) => d.severity === 'error');
   if (!hasStructuralErr) {
-    checkModuleBodies(masked, lineOfOffset, diagnostics);
+    const companionMasked = companionSources
+      .filter((s) => s.trim().length > 0)
+      .map((s) => maskNonCodePreservingLines(s, []).masked);
+    checkModuleBodies(masked, lineOfOffset, diagnostics, companionMasked);
   }
 
   // Deduplicate identical (line, severity, message)
@@ -1055,12 +1083,16 @@ export function findSynthesisIgnoredLines(source: string): HdlIgnoredLine[] {
     }
   }
 
-  // 6. Non-structural declarations (timeunit, timeprecision, real, string, event, export, import)
+  // 6. Non-structural declarations (timeunit, timeprecision, real, string, event, export, DPI import)
+  // Note: SystemVerilog package `import pkg::*;` IS resolved by synthesis, so only non-package `import` (e.g. DPI-C) is flagged!
   {
     const declRe =
       /^[ \t]*(import|export|timeunit|timeprecision|real|realtime|string|event)\b[^;]*;/gm;
     let m: RegExpExecArray | null;
     while ((m = declRe.exec(code)) !== null) {
+      if (m[1] === 'import' && /^[ \t]*import\s+[a-zA-Z_]\w*\s*::/.test(m[0])) {
+        continue;
+      }
       markRange(m.index, m.index + m[0].length, `非合成宣言 (${m[1]})`);
     }
   }

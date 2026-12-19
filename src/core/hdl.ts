@@ -312,6 +312,46 @@ export function listModuleNamesInFiles(
   return list;
 }
 
+export interface HdlNonModuleFileItem {
+  fileIndex: number;
+  fileName: string;
+  label: string;
+  kind: 'pkg' | 'if' | 'hdr' | 'mem';
+}
+
+/**
+ * List project files that do not define any `module ... endmodule` (e.g. `package`,
+ * `interface`, `.svh` header files, or `.hex`/`.mem` memory initialization files)
+ * so the hierarchy tree can display them in a dedicated section alongside modules.
+ */
+export function listNonModuleProjectFiles(files: HdlSourceFile[]): HdlNonModuleFileItem[] {
+  const result: HdlNonModuleFileItem[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const fileName = f.name.trim() || `file_${i + 1}.sv`;
+    if (/\.(?:hex|mem|mif)$/i.test(fileName)) {
+      result.push({ fileIndex: i, fileName, label: fileName, kind: 'mem' });
+      continue;
+    }
+    const clean = stripCommentsAndDirectives(f.content ?? '');
+    if (/\bmodule\s+\w+/.test(clean) && /\bendmodule\b/.test(clean)) {
+      continue;
+    }
+    const pkgM = clean.match(/\bpackage\s+(\w+)\b/);
+    if (pkgM && /\bendpackage\b/.test(clean)) {
+      result.push({ fileIndex: i, fileName, label: pkgM[1], kind: 'pkg' });
+      continue;
+    }
+    const ifM = clean.match(/\binterface\s+(?:automatic\s+|static\s+)?(\w+)\b/);
+    if (ifM && /\bendinterface\b/.test(clean)) {
+      result.push({ fileIndex: i, fileName, label: ifM[1], kind: 'if' });
+      continue;
+    }
+    result.push({ fileIndex: i, fileName, label: fileName, kind: 'hdr' });
+  }
+  return result;
+}
+
 /** Infer the most likely top module name across one or more HDL source files (for preview in import UI) */
 export function inferTopModuleName(files: HdlSourceFile[]): string | null {
   const warnings: string[] = [];
@@ -1004,6 +1044,23 @@ interface BlockRange {
   inner: string;
 }
 
+/** Find the index of the matching `endcase` for a `case`/`casez`/`casex` starting at `startIdx`, supporting arbitrary nesting */
+function findMatchingEndcase(src: string, startIdx: number): number {
+  let depth = 0;
+  const re = /\b(case[xz]?|endcase)\b/g;
+  re.lastIndex = startIdx;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src)) !== null) {
+    if (m[1] === 'endcase') {
+      depth--;
+      if (depth <= 0) return m.index;
+    } else {
+      depth++;
+    }
+  }
+  return -1;
+}
+
 /** Given `src` and an index pointing at or right before a statement/begin-block, extract its balanced span */
 function extractProceduralBody(src: string, fromIdx: number): BlockRange | null {
   let i = fromIdx;
@@ -1034,7 +1091,7 @@ function extractProceduralBody(src: string, fromIdx: number): BlockRange | null 
 
   // Case block: case (...) ... endcase
   if (/^(?:unique\s+|priority\s+)?case[xz]?\b/.test(src.slice(i))) {
-    const endIdx = src.indexOf('endcase', i);
+    const endIdx = findMatchingEndcase(src, i);
     if (endIdx !== -1) {
       return { start: i, end: endIdx + 7, inner: src.slice(i, endIdx + 7) };
     }
@@ -1687,6 +1744,48 @@ function stripNonSynthesizable(body: string): string {
   return out;
 }
 
+/**
+ * Expand whole-struct procedural assignments (`ctrl = '0;`, `ctrl <= '1;`, `ctrl = '{...};`, `dst = src;`)
+ * into per-field assignments (`ctrl__f = W'b0; ...`) so `always_comb` / `always_ff` handle them natively.
+ */
+function expandProceduralStructAssigns(
+  code: string,
+  structVars?: Map<string, SvStructType>,
+): string {
+  if (!structVars || structVars.size === 0) return code;
+  const varNames = Array.from(structVars.keys());
+  const alt = varNames.join('|');
+  const assignRe = new RegExp(`(?<!\\.)\\b(${alt})\\s*(<=|=(?!=))\\s*([^;]+);`, 'g');
+  return code.replace(assignRe, (full, lhs: string, op: string, rhsRaw: string) => {
+    const lhsSt = structVars.get(lhs);
+    if (!lhsSt) return full;
+    const rhs = rhsRaw.trim();
+
+    // 1. Fill literal `'0` / `'1` / `'x` / `'z`
+    const fillM = rhs.match(/^'([01xXzZ])$/);
+    if (fillM) {
+      const bit = fillM[1].toLowerCase();
+      return lhsSt.fields
+        .map((f) => `${lhs}__${f.name} ${op} ${f.bitWidth}'b${bit.repeat(f.bitWidth)};`)
+        .join(' ');
+    }
+
+    // 2. Struct literal `'{...}`
+    const litExp = expandStructLiteralAssign(lhs, rhs, lhsSt);
+    if (litExp) {
+      return litExp.map((item) => `${item.lhs} ${op} ${item.rhs};`).join(' ');
+    }
+
+    // 3. Direct struct-to-struct copy `dst = src;`
+    const rhsSt = structVars.get(rhs);
+    if (rhsSt && rhsSt.name === lhsSt.name) {
+      return lhsSt.fields.map((f) => `${lhs}__${f.name} ${op} ${rhs}__${f.name};`).join(' ');
+    }
+
+    return full;
+  });
+}
+
 /** Parse combinational statements (assigns, if/else, case) into target -> expression map */
 function parseProceduralAssignments(
   blockText: string,
@@ -1759,7 +1858,7 @@ function parseProceduralAssignments(
     if (caseM) {
       const caseKind = caseM[1];
       const selExpr = caseM[2].trim();
-      const endCaseIdx = src.indexOf('endcase', idx);
+      const endCaseIdx = findMatchingEndcase(src, idx);
       if (endCaseIdx === -1) break;
       const caseInner = src.slice(idx + caseM[0].length, endCaseIdx).trim();
       idx = endCaseIdx + 7;
@@ -1872,6 +1971,7 @@ function extractAndSynthesizeAlwaysBlocks(
   ffs: ParsedFF[],
   latches: ParsedLatch[],
   warnings: string[],
+  structVars?: Map<string, SvStructType>,
 ): string {
   const re = /\b(always_comb|always_ff|always_latch|always)\b/g;
   let rest = '';
@@ -1914,9 +2014,9 @@ function extractAndSynthesizeAlwaysBlocks(
     last = blk.end;
     re.lastIndex = last;
 
-    // Statically unroll compile-time `for` loops & flatten unpacked array accesses before procedural parsing!
+    // Statically unroll compile-time `for` loops, expand whole-struct procedural assignments, & flatten unpacked array accesses!
     const expandedInner = flattenArrayAccesses(
-      unrollForLoops(blk.inner, params),
+      expandProceduralStructAssigns(unrollForLoops(blk.inner, params), structVars),
       arrayDecls,
       params,
     );
@@ -2802,8 +2902,10 @@ function parseModules(
         } else if (/\bsigned\b/.test(partNoInit)) {
           curSigned = true;
         }
-        // Strip type qualifiers (`wire`, `reg`, `logic`, `bit`, `signed`, `unsigned`)
-        rest = rest.replace(/^(?:(?:wire|reg|logic|bit|signed|unsigned)\s+)+/, '').trim();
+        // Strip type qualifiers (`wire`, `reg`, `logic`, `bit`, `signed`, `unsigned`), allowing `logic[11:0]` without space
+        rest = rest
+          .replace(/^(?:(?:wire|reg|logic|bit|signed|unsigned)(?:\s+|(?=\[)))+/, '')
+          .trim();
 
         // Check interface / modport port: `stream_if.master m_bus` or `stream_if bus`
         const ifacePortM = rest.match(/^(\w+)(?:\.(\w+))?\s+(\w+)$/);
@@ -2949,9 +3051,9 @@ function parseModules(
       }
     }
 
-    // 1b. Pre-scan wire/logic/reg declarations (including 1D/2D unpacked arrays, SV `[N]` dims, inline `'{...}` init, & `signed` flags)
+    // 1b. Pre-scan wire/logic/reg declarations (including whitespace-free `logic[7:0]`, 1D/2D unpacked arrays, SV `[N]` dims, inline `'{...}` init, & `signed` flags)
     const preDeclRe =
-      /\b(?:wire|logic|reg|bit)\s+(?:(signed|unsigned)\s+)?(\[[^\]]+\]\s*)?([^;]+);/g;
+      /\b(?:wire|logic|reg|bit)(?:\s+|(?=\[))(?:(signed|unsigned)(?:\s+|(?=\[)))?(\[[^\]]+\]\s*)?([^;]+);/g;
     const candidateMems = new Map<
       string,
       { elemWidth: number; size: number; addrBits: number; signed: boolean }
@@ -3296,6 +3398,23 @@ function parseModules(
       }
     }
 
+    // Pre-scan body enum variable declarations so bit widths are known before `always` / `$bits(...)`
+    if (enumTypes.size > 0) {
+      for (const [tName, et] of enumTypes.entries()) {
+        const enVarRe = new RegExp(`\\b${tName}\\s+([^;]+);`, 'g');
+        let vm: RegExpExecArray | null;
+        while ((vm = enVarRe.exec(synthBody)) !== null) {
+          for (const item of splitTopLevel(vm[1], ',')) {
+            const vName = item.split('=')[0].trim();
+            if (/^\w+$/.test(vName) && !wires.has(vName) && !portMap.has(vName)) {
+              wires.set(vName, et.bitWidth);
+              if (et.signed) signedNets.add(vName);
+            }
+          }
+        }
+      }
+    }
+
     // Pre-scan body struct variable declarations so `always_comb` / `always_ff` blocks can reference `var.field`!
     if (structTypes.size > 0) {
       for (const [tName, st] of structTypes.entries()) {
@@ -3329,6 +3448,7 @@ function parseModules(
       ffs,
       latches,
       warnings,
+      structVars,
     );
 
     const statements = body
@@ -3341,9 +3461,9 @@ function parseModules(
     for (const stmt of statements) {
       if (/^(?:parameter|localparam|generate|endgenerate)\b/.test(stmt)) continue;
 
-      // Non-ANSI port declarations in body (supports packed & unpacked array ports)
+      // Non-ANSI port declarations in body (supports packed & unpacked array ports and whitespace-free `logic[7:0]`)
       const ioDecl = stmt.match(
-        /^(input|output|inout)\s+(?:(?:wire|reg|logic|bit|signed|unsigned)\s+)*((?:\[[^\]]+\]\s*)*)([\s\S]+)$/,
+        /^(input|output|inout)(?:\s+|(?=\[))(?:(?:wire|reg|logic|bit|signed|unsigned)(?:\s+|(?=\[)))*((?:\[[^\]]+\]\s*)*)([\s\S]+)$/,
       );
       if (ioDecl) {
         const dir: 'in' | 'out' | 'inout' =
@@ -3396,9 +3516,9 @@ function parseModules(
         continue;
       }
 
-      // Wire / logic / reg declarations (supports inline init: logic [3:0] w = {a, b}, x = c;)
+      // Wire / logic / reg declarations (supports whitespace-free `logic[7:0]` & inline init: logic [3:0] w = {a, b}, x = c;)
       const wireDecl = stmt.match(
-        /^(?:wire|logic|reg|bit)\s+(?:(signed|unsigned)\s+)?(\[[^\]]+\])?\s*([\s\S]+)$/,
+        /^(?:wire|logic|reg|bit)(?:\s+|(?=\[))(?:(signed|unsigned)(?:\s+|(?=\[)))?(\[[^\]]+\])?\s*([\s\S]+)$/,
       );
       if (wireDecl) {
         const isSigned = wireDecl[1] === 'signed';

@@ -1101,9 +1101,9 @@ function evalPureFuncStatements(
       }
     }
 
-    // Local variable declaration inside function: `logic [3:0] res = expr;` or `int i;`
+    // Local variable declaration inside function: `logic [3:0] res = expr;` or `logic[3:0] res;`
     const declM = slice.match(
-      /^(?:logic|reg|bit|int|integer|wire)\s+(?:(?:signed|unsigned)\s+)?(?:\[[^\]]+\]\s*)?([^;]+);/,
+      /^(?:logic|reg|bit|int|integer|wire)(?:\s+|(?=\[))(?:(?:signed|unsigned)(?:\s+|(?=\[)))?(?:\[[^\]]+\]\s*)?([^;]+);/,
     );
     if (declM) {
       for (const item of splitTopLevelDelim(declM[1], ',')) {
@@ -1424,7 +1424,7 @@ export function extractSvInterfaces(code: string): Map<string, SvInterfaceDef> {
       for (const entry of splitTopLevelDelim(portRaw, ',')) {
         const tr = entry.replace(/\s*=[\s\S]*$/, '').trim();
         const pm = tr.match(
-          /^(?:(?:input|output|inout)\s+)?(?:(?:logic|wire|reg|bit)\s+)?(signed\s+|unsigned\s+)?(\[[^\]]+\]\s*)?(\w+)$/,
+          /^(?:(?:input|output|inout)(?:\s+|(?=\[)))?(?:(?:logic|wire|reg|bit)(?:\s+|(?=\[)))?(signed(?:\s+|(?=\[))|unsigned(?:\s+|(?=\[)))?(\[[^\]]+\]\s*)?(\w+)$/,
         );
         if (pm) {
           const sigName = pm[3];
@@ -1458,7 +1458,7 @@ export function extractSvInterfaces(code: string): Map<string, SvInterfaceDef> {
     // Parse body signal declarations (`logic [W-1:0] data, valid;`)
     const bodyWithoutModports = body.replace(/\bmodport\s+\w+\s*\([\s\S]*?\)\s*;/g, ' ');
     for (const dm of bodyWithoutModports.matchAll(
-      /\b(?:logic|wire|reg|bit)\s+(signed\s+|unsigned\s+)?(\[[^\]]+\]\s*)?([^;]+);/g,
+      /\b(?:logic|wire|reg|bit)(?:\s+|(?=\[))(signed(?:\s+|(?=\[))|unsigned(?:\s+|(?=\[)))?(\[[^\]]+\]\s*)?([^;]+);/g,
     )) {
       const signed = (dm[1] ?? '').trim() === 'signed';
       const widthExpr = dm[2]?.trim();

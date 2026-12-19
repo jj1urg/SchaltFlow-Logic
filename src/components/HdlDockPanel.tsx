@@ -13,8 +13,10 @@ import {
   FilePlus2,
   FolderGit2,
   GitFork,
+  Package,
   PanelBottom,
   PanelRight,
+  Pencil,
   RotateCcw,
   Trash2,
   X,
@@ -24,6 +26,7 @@ import {
   HdlModuleTreeNode,
   HdlSourceFile,
   listModuleNamesInFiles,
+  listNonModuleProjectFiles,
 } from '../core/hdl';
 import {
   findSynthesisIgnoredLines,
@@ -194,6 +197,12 @@ interface HdlDockPanelProps {
   onClose: () => void;
 }
 
+const getDefaultDockSize = (pos: HdlDockPosition): number => {
+  if (pos !== 'bottom') return 450;
+  if (typeof window === 'undefined') return 360;
+  return Math.max(240, Math.min(Math.round(window.innerHeight * 0.4), window.innerHeight - 160));
+};
+
 export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
   circuit,
   activeCircuitId,
@@ -218,19 +227,21 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       circuit.hdlFileSource && circuit.hdlFileSource.trim() !== (circuit.hdlSource ?? '').trim(),
     );
 
-  const [scope, setScope] = useState<'module' | 'project' | 'file'>('module');
-  const [editing, setEditing] = useState(Boolean(autoEditTrigger && autoEditTrigger > 0));
-  const [showTree, setShowTree] = useState(
-    Boolean(hdlProject && hdlProject.moduleCircuitIds.length > 1),
+  const [scope, setScope] = useState<'module' | 'project' | 'file'>(
+    hasProjectBundle ? 'project' : 'module',
   );
+  const [editing, setEditing] = useState(Boolean(autoEditTrigger && autoEditTrigger > 0));
+  const [showTree, setShowTree] = useState(Boolean(hdlProject));
+  const [renamingFileIdx, setRenamingFileIdx] = useState<number | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const lastAutoEditRef = useRef<number>(autoEditTrigger ?? 0);
   useEffect(() => {
     if (autoEditTrigger && autoEditTrigger !== lastAutoEditRef.current) {
       lastAutoEditRef.current = autoEditTrigger;
-      setScope('module');
+      setScope(hasProjectBundle ? 'project' : 'module');
       setEditing(true);
     }
-  }, [autoEditTrigger]);
+  }, [autoEditTrigger, hasProjectBundle]);
   const [collapsedTree, setCollapsedTree] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState(savedModuleSource);
   const [projFiles, setProjFiles] = useState<HdlSourceFile[]>(hdlProject?.files ?? []);
@@ -238,7 +249,7 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
   const [projTopName, setProjTopName] = useState(hdlProject?.topModuleName ?? '');
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [dockSize, setDockSize] = useState(dock === 'bottom' ? 280 : 450);
+  const [dockSize, setDockSize] = useState(() => getDefaultDockSize(dock));
   const gutterRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLPreElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -248,18 +259,20 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
   // Sync module draft when switching inspected circuit or after re-synthesis
   useEffect(() => {
     setDraft(savedModuleSource);
-    setScope('module');
+    setScope(hasProjectBundle ? 'project' : 'module');
+    setRenamingFileIdx(null);
     setError(null);
     setWarnings([]);
     undoStackRef.current = [];
     redoStackRef.current = [];
-  }, [circuit.id, savedModuleSource]);
+  }, [circuit.id, savedModuleSource, hasProjectBundle]);
 
   // Sync HDL project bundle files & top module when bundle changes
   useEffect(() => {
     if (hdlProject) {
       setProjFiles(hdlProject.files.map((f) => ({ ...f })));
       setProjTopName(hdlProject.topModuleName);
+      setShowTree(true);
       const matchIdx = circuit.hdlFileName
         ? hdlProject.files.findIndex((f) => f.name === circuit.hdlFileName)
         : 0;
@@ -267,12 +280,13 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
     } else {
       setProjFiles([]);
       setProjTopName('');
+      setShowTree(false);
     }
   }, [hdlProject, circuit.hdlFileName]);
 
   // Reset comfortable default size when switching dock orientation
   useEffect(() => {
-    setDockSize(dock === 'bottom' ? 280 : 450);
+    setDockSize(getDefaultDockSize(dock));
   }, [dock]);
 
   const safeProjIdx = Math.min(projFileIdx, Math.max(0, projFiles.length - 1));
@@ -284,6 +298,10 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
   const moduleTree = useMemo(
     () => (hdlProject ? buildHdlModuleTree(hdlProject, circuits) : null),
     [hdlProject, circuits],
+  );
+  const nonModuleFiles = useMemo(
+    () => listNonModuleProjectFiles(projFiles.length > 0 ? projFiles : (hdlProject?.files ?? [])),
+    [projFiles, hdlProject],
   );
 
   const activeSource =
@@ -305,10 +323,25 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
 
   const isModified = scope === 'project' ? isProjectModified : isModuleModified;
   const canEdit = scope === 'module' || scope === 'project';
+  const isMemDataFile =
+    scope === 'project' && /\.(?:hex|mem|mif)$/i.test(activeProjFile.name.trim());
   const lines = useMemo(() => activeSource.split(/\r?\n/), [activeSource]);
+  const companionSources = useMemo(() => {
+    if (scope === 'project') {
+      return projFiles
+        .filter((f, idx) => idx !== safeProjIdx && !/\.(?:hex|mem|mif)$/i.test(f.name.trim()))
+        .map((f) => f.content);
+    }
+    if (hdlProject) {
+      return hdlProject.files
+        .filter((f) => f.name !== circuit.hdlFileName && !/\.(?:hex|mem|mif)$/i.test(f.name.trim()))
+        .map((f) => f.content);
+    }
+    return [];
+  }, [scope, projFiles, safeProjIdx, hdlProject, circuit.hdlFileName]);
   const diagnostics: HdlDiagnostic[] = useMemo(
-    () => (canEdit ? validateHdlSource(activeSource) : []),
-    [canEdit, activeSource],
+    () => (canEdit && !isMemDataFile ? validateHdlSource(activeSource, companionSources) : []),
+    [canEdit, isMemDataFile, activeSource, companionSources],
   );
   const diagByLine = useMemo(() => {
     const map = new Map<number, 'error' | 'warning'>();
@@ -336,8 +369,13 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       if (scope === 'project' && hdlProject && onSynthesizeProject) {
         const projErrors: string[] = [];
         const projDiagWarns: string[] = [];
-        for (const f of projFiles) {
-          const diags = validateHdlSource(f.content);
+        for (let fi = 0; fi < projFiles.length; fi++) {
+          const f = projFiles[fi];
+          if (/\.(?:hex|mem|mif)$/i.test(f.name.trim())) continue;
+          const companions = projFiles
+            .filter((o, oi) => oi !== fi && !/\.(?:hex|mem|mif)$/i.test(o.name.trim()))
+            .map((o) => o.content);
+          const diags = validateHdlSource(f.content, companions);
           for (const d of diags) {
             const label = `[${f.name} L${d.line}] ${d.message}`;
             if (d.severity === 'error') projErrors.push(label);
@@ -351,7 +389,7 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
         const warns = onSynthesizeProject(hdlProject.id, projFiles, projTopName || undefined);
         setWarnings([...projDiagWarns, ...warns]);
       } else {
-        const diags = validateHdlSource(draft);
+        const diags = validateHdlSource(draft, companionSources);
         const errs = diags.filter((d) => d.severity === 'error');
         const diagWarns = diags
           .filter((d) => d.severity === 'warning')
@@ -713,43 +751,112 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       {scope === 'project' && hdlProject && (
         <div className="hdl-proj-subbar">
           <div className="hdl-file-tabs">
-            {projFiles.map((f, idx) => (
-              <div
-                key={`${f.name}-${idx}`}
-                className={`hdl-import-tab ${idx === safeProjIdx ? 'active' : ''}`}
-                onClick={() => setProjFileIdx(idx)}
-              >
-                <span className="hdl-import-tab-name">{f.name}</span>
-                {editing && projFiles.length > 1 && (
-                  <button
-                    className="tab-close"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setProjFiles((prev) => prev.filter((_, i) => i !== idx));
-                      setProjFileIdx((cur) => Math.max(0, Math.min(cur, projFiles.length - 2)));
-                    }}
-                    title="ファイルを除外"
-                  >
-                    <Trash2 size={10} />
-                  </button>
-                )}
-              </div>
-            ))}
-            {editing && (
+            {projFiles.map((f, idx) => {
+              const isRenaming = renamingFileIdx === idx;
+              const commitRename = () => {
+                const nextName = renameDraft.trim().replace(/[\\/]+/g, '_');
+                setRenamingFileIdx(null);
+                if (!nextName || nextName === f.name) return;
+                if (projFiles.some((other, oi) => oi !== idx && other.name === nextName)) {
+                  setError(`同名のファイル "${nextName}" がすでに存在します。`);
+                  return;
+                }
+                setError(null);
+                setProjFiles((prev) =>
+                  prev.map((item, oi) => (oi === idx ? { ...item, name: nextName } : item)),
+                );
+              };
+              const beginRename = (e: React.MouseEvent) => {
+                e.stopPropagation();
+                if (editLocked) return;
+                setProjFileIdx(idx);
+                setRenameDraft(f.name);
+                setRenamingFileIdx(idx);
+              };
+              return (
+                <div
+                  key={`${f.name}-${idx}`}
+                  className={`hdl-import-tab ${idx === safeProjIdx ? 'active' : ''}`}
+                  onClick={() => {
+                    if (!isRenaming) setProjFileIdx(idx);
+                  }}
+                  onDoubleClick={beginRename}
+                  title="クリックで切替 / ダブルクリックでファイル名変更"
+                >
+                  {isRenaming ? (
+                    <input
+                      className="hdl-import-tab-rename-input"
+                      type="text"
+                      value={renameDraft}
+                      autoFocus
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={commitRename}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitRename();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setRenamingFileIdx(null);
+                        }
+                      }}
+                      aria-label="ファイル名を変更"
+                    />
+                  ) : (
+                    <>
+                      <span className="hdl-import-tab-name">{f.name}</span>
+                      {!editLocked && idx === safeProjIdx && (
+                        <button
+                          className="tab-rename-btn"
+                          onClick={beginRename}
+                          title="ファイル名を変更（例: enum.svh）"
+                          aria-label="ファイル名を変更"
+                        >
+                          <Pencil size={10} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {!editLocked && projFiles.length > 1 && !isRenaming && (
+                    <button
+                      className="tab-close"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRenamingFileIdx(null);
+                        setProjFiles((prev) => prev.filter((_, i) => i !== idx));
+                        setProjFileIdx((cur) => Math.max(0, Math.min(cur, projFiles.length - 2)));
+                      }}
+                      title="ファイルを除外"
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {!editLocked && (
               <button
                 className="hdl-add-file-btn"
                 onClick={() => {
-                  const nextName = `sub_${projFiles.length + 1}.sv`;
+                  let n = projFiles.length + 1;
+                  let nextName = `sub_${n}.sv`;
+                  while (projFiles.some((pf) => pf.name === nextName)) {
+                    n++;
+                    nextName = `sub_${n}.sv`;
+                  }
+                  const nextIdx = projFiles.length;
                   setProjFiles((prev) => [
                     ...prev,
                     {
                       name: nextName,
-                      content: `module sub_${projFiles.length + 1} (\n  input  logic a,\n  output logic y\n);\n  assign y = a;\nendmodule\n`,
+                      content: `module sub_${n} (\n  input  logic a,\n  output logic y\n);\n  assign y = a;\nendmodule\n`,
                     },
                   ]);
-                  setProjFileIdx(projFiles.length);
+                  setProjFileIdx(nextIdx);
+                  setEditing(true);
                 }}
-                title="プロジェクトに新しいHDLファイルを追加"
+                title="プロジェクトに新しいHDLファイル（.sv / .svh 等）を追加"
               >
                 <FilePlus2 size={11} /> 追加
               </button>
@@ -816,83 +923,151 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       )}
 
       <div className="hdl-dock-main-split">
-        {showTree && moduleTree && (moduleTree.root || moduleTree.orphans.length > 0) && (
-          <aside className="hdl-dock-tree" aria-label="HDLモジュールツリー">
-            <div className="hdl-dock-tree-hdr">モジュール階層</div>
-            <div className="hdl-dock-tree-scroll">
-              {(() => {
-                const renderDockNode = (
-                  node: HdlModuleTreeNode,
-                  depth: number,
-                ): React.ReactNode => {
-                  const hasCh = node.children.length > 0;
-                  const isCol = Boolean(collapsedTree[node.key]);
-                  const isSel = node.circuitId === circuit.id;
-                  return (
-                    <div key={node.key}>
-                      <div
-                        className={`mod-tree-row ${isSel ? 'module-active' : ''}`}
-                        style={{ paddingLeft: 4 + depth * 12 }}
-                        onClick={() => onSelectModuleHdl(node.circuitId)}
-                        title={`${node.instanceName ? `${node.instanceName} : ` : ''}${node.moduleName}`}
-                      >
-                        {hasCh ? (
+        {showTree &&
+          ((moduleTree && (moduleTree.root || moduleTree.orphans.length > 0)) ||
+            nonModuleFiles.length > 0) && (
+            <aside className="hdl-dock-tree" aria-label="HDLモジュールツリー">
+              <div className="hdl-dock-tree-hdr">モジュール階層</div>
+              <div className="hdl-dock-tree-scroll">
+                {(() => {
+                  const renderDockNode = (
+                    node: HdlModuleTreeNode,
+                    depth: number,
+                  ): React.ReactNode => {
+                    const hasCh = node.children.length > 0;
+                    const isCol = Boolean(collapsedTree[node.key]);
+                    const isSel =
+                      node.circuitId === circuit.id &&
+                      !(
+                        scope === 'project' &&
+                        nonModuleFiles.some((nf) => nf.fileIndex === safeProjIdx)
+                      );
+                    return (
+                      <div key={node.key}>
+                        <div
+                          className={`mod-tree-row ${isSel ? 'module-active' : ''}`}
+                          style={{ paddingLeft: 4 + depth * 12 }}
+                          onClick={() => {
+                            onSelectModuleHdl(node.circuitId);
+                            if (hasProjectBundle) {
+                              setScope('project');
+                              const modCircuit = circuits[node.circuitId];
+                              const fileList =
+                                projFiles.length > 0 ? projFiles : (hdlProject?.files ?? []);
+                              let idx = modCircuit?.hdlFileName
+                                ? fileList.findIndex((f) => f.name === modCircuit.hdlFileName)
+                                : -1;
+                              if (idx === -1) {
+                                const modRe = new RegExp(`\\bmodule\\s+${node.moduleName}\\b`);
+                                idx = fileList.findIndex((f) => modRe.test(f.content));
+                              }
+                              if (idx >= 0) setProjFileIdx(idx);
+                            }
+                          }}
+                          title={`${node.instanceName ? `${node.instanceName} : ` : ''}${node.moduleName}`}
+                        >
+                          {hasCh ? (
+                            <button
+                              className="mod-tree-toggle"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCollapsedTree((p) => ({ ...p, [node.key]: !p[node.key] }));
+                              }}
+                            >
+                              {isCol ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                            </button>
+                          ) : (
+                            <span className="mod-tree-spacer" />
+                          )}
+                          {node.isTop && <span className="tree-top-tag">TOP</span>}
+                          <span className="mod-tree-label">
+                            {node.instanceName ? (
+                              <>
+                                <span className="tree-inst-name">{node.instanceName}</span>
+                                <span className="tree-colon">:</span>
+                                <span className="tree-mod-name">{node.moduleName}</span>
+                              </>
+                            ) : (
+                              <span className="tree-mod-name">{node.moduleName}</span>
+                            )}
+                          </span>
                           <button
-                            className="mod-tree-toggle"
+                            className="palette-act-btn"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setCollapsedTree((p) => ({ ...p, [node.key]: !p[node.key] }));
+                              onOpenCircuitTab(node.circuitId);
                             }}
+                            title="回路タブを開く"
                           >
-                            {isCol ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                            <ExternalLink size={10} />
                           </button>
-                        ) : (
-                          <span className="mod-tree-spacer" />
-                        )}
-                        {node.isTop && <span className="tree-top-tag">TOP</span>}
-                        <span className="mod-tree-label">
-                          {node.instanceName ? (
-                            <>
-                              <span className="tree-inst-name">{node.instanceName}</span>
-                              <span className="tree-colon">:</span>
-                              <span className="tree-mod-name">{node.moduleName}</span>
-                            </>
-                          ) : (
-                            <span className="tree-mod-name">{node.moduleName}</span>
-                          )}
-                        </span>
-                        <button
-                          className="palette-act-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenCircuitTab(node.circuitId);
-                          }}
-                          title="回路タブを開く"
-                        >
-                          <ExternalLink size={10} />
-                        </button>
-                      </div>
-                      {hasCh && !isCol && node.children.map((ch) => renderDockNode(ch, depth + 1))}
-                    </div>
-                  );
-                };
-                return (
-                  <>
-                    {moduleTree.root && renderDockNode(moduleTree.root, 0)}
-                    {moduleTree.orphans.length > 0 && (
-                      <div className="mod-tree-orphans">
-                        <div className="mod-tree-orphan-hdr">
-                          トップ外 ({moduleTree.orphans.length})
                         </div>
-                        {moduleTree.orphans.map((o) => renderDockNode(o, 0))}
+                        {hasCh &&
+                          !isCol &&
+                          node.children.map((ch) => renderDockNode(ch, depth + 1))}
                       </div>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-          </aside>
-        )}
+                    );
+                  };
+                  return (
+                    <>
+                      {moduleTree?.root && renderDockNode(moduleTree.root, 0)}
+                      {moduleTree && moduleTree.orphans.length > 0 && (
+                        <div className="mod-tree-orphans">
+                          <div className="mod-tree-orphan-hdr">
+                            トップ外 ({moduleTree.orphans.length})
+                          </div>
+                          {moduleTree.orphans.map((o) => renderDockNode(o, 0))}
+                        </div>
+                      )}
+                      {nonModuleFiles.length > 0 && (
+                        <div className="mod-tree-orphans">
+                          <div className="mod-tree-orphan-hdr">
+                            パッケージ / ヘッダ ({nonModuleFiles.length})
+                          </div>
+                          {nonModuleFiles.map((nf) => {
+                            const isActiveNonMod =
+                              scope === 'project' && safeProjIdx === nf.fileIndex;
+                            const badgeText =
+                              nf.kind === 'pkg'
+                                ? 'PKG'
+                                : nf.kind === 'if'
+                                  ? 'IF'
+                                  : nf.kind === 'mem'
+                                    ? 'MEM'
+                                    : 'HDR';
+                            return (
+                              <div
+                                key={`${nf.fileName}-${nf.fileIndex}`}
+                                className={`mod-tree-row ${isActiveNonMod ? 'module-active' : ''}`}
+                                style={{ paddingLeft: 6 }}
+                                onClick={() => {
+                                  if (hasProjectBundle) {
+                                    setScope('project');
+                                    setProjFileIdx(nf.fileIndex);
+                                  }
+                                }}
+                                title={`${nf.fileName} を開く`}
+                              >
+                                <Package size={11} className="tree-nonmod-icon" />
+                                <span className={`tree-nonmod-tag kind-${nf.kind}`}>
+                                  {badgeText}
+                                </span>
+                                <span className="mod-tree-label">
+                                  <span className="tree-mod-name">
+                                    {nf.label !== nf.fileName ? nf.label : nf.fileName}
+                                  </span>
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            </aside>
+          )}
 
         <div className="hdl-dock-body">
           {editing && canEdit ? (

@@ -1984,6 +1984,7 @@ body,
 }
 
 .hdl-dock-panel.hdl-detached .hdl-dock-body,
+.hdl-dock-panel.hdl-detached .hdl-editor-wrap,
 .hdl-dock-panel.hdl-detached .hdl-editor-gutter,
 .hdl-dock-panel.hdl-detached .hdl-editor-stage,
 .hdl-dock-panel.hdl-detached .hdl-editor-highlight,
@@ -2284,11 +2285,24 @@ body,
   min-width: 0;
   min-height: 0;
   width: 100%;
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: none;
+  background: #070b14;
+}
+
+.hdl-editor-inner {
   display: flex;
-  overflow: hidden;
+  align-items: stretch;
+  min-width: 100%;
+  width: max-content;
+  min-height: 100%;
 }
 
 .hdl-editor-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 2;
   width: 50px;
   flex-shrink: 0;
   padding: 10px 8px 32px 4px;
@@ -2299,7 +2313,6 @@ body,
   color: #475569;
   background: #070b14;
   border-right: 1px solid rgba(51, 65, 85, 0.5);
-  overflow: hidden;
   user-select: none;
 }
 
@@ -2350,33 +2363,32 @@ body,
   position: relative;
   flex: 1;
   min-width: 0;
-  min-height: 0;
-  overflow: hidden;
+  min-height: 100%;
   background: #070b14;
 }
 
 .hdl-editor-highlight,
 .hdl-editor-textarea {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
   margin: 0;
   border: none;
   outline: none;
-  padding: 10px 12px 32px 12px;
+  padding: 10px 28px 32px 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px;
   line-height: 20px;
   letter-spacing: 0;
   word-spacing: 0;
+  font-variant-ligatures: none;
   white-space: pre;
   tab-size: 2;
   box-sizing: border-box;
 }
 
 .hdl-editor-highlight {
-  overflow: hidden;
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+  overflow: visible;
   pointer-events: none;
   color: #e2e8f0;
   background: #070b14;
@@ -2402,12 +2414,15 @@ body,
 }
 
 .hdl-editor-textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   resize: none;
   background: transparent;
   color: transparent;
   caret-color: #38bdf8;
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
   -webkit-text-fill-color: transparent;
 }
 

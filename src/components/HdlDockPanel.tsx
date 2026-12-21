@@ -250,8 +250,7 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [dockSize, setDockSize] = useState(() => getDefaultDockSize(dock));
-  const gutterRef = useRef<HTMLDivElement>(null);
-  const highlightRef = useRef<HTMLPreElement>(null);
+  const editorScrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const undoStackRef = useRef<{ value: string; s: number; e: number }[]>([]);
   const redoStackRef = useRef<{ value: string; s: number; e: number }[]>([]);
@@ -462,10 +461,10 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       el.focus();
       el.selectionStart = offset;
       el.selectionEnd = offset + lines[targetIdx].length;
-      const targetScroll = Math.max(0, targetIdx * 20 - el.clientHeight * 0.35);
-      el.scrollTop = targetScroll;
-      if (gutterRef.current) gutterRef.current.scrollTop = targetScroll;
-      if (highlightRef.current) highlightRef.current.scrollTop = targetScroll;
+      const scrollHost = editorScrollRef.current;
+      const viewH = scrollHost?.clientHeight ?? el.clientHeight;
+      const targetScroll = Math.max(0, targetIdx * 20 - viewH * 0.35);
+      if (scrollHost) scrollHost.scrollTop = targetScroll;
     });
   };
 
@@ -1071,216 +1070,230 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
 
         <div className="hdl-dock-body">
           {editing && canEdit ? (
-            <div className="hdl-editor-wrap">
-              <div ref={gutterRef} className="hdl-editor-gutter" aria-hidden="true">
-                {lines.map((_, idx) => {
-                  const sev = diagByLine.get(idx + 1);
-                  const ignoredReason = ignoredByLine.get(idx + 1);
-                  const cls =
-                    sev === 'error'
-                      ? 'ln-err'
-                      : sev === 'warning'
-                        ? 'ln-warn'
-                        : ignoredReason
-                          ? 'ln-ignored'
-                          : '';
-                  return (
-                    <div
-                      key={idx}
-                      className={`hdl-editor-ln ${cls}`}
-                      title={ignoredReason ? `論理合成で無視: ${ignoredReason}` : undefined}
-                    >
-                      {sev ? (
-                        <span className={`hdl-ln-dot ${sev}`} />
-                      ) : ignoredReason ? (
-                        <span className="hdl-ln-dot ignored" />
-                      ) : null}
-                      <span>{idx + 1}</span>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="hdl-editor-stage">
-                <pre ref={highlightRef} className="hdl-editor-highlight" aria-hidden="true">
-                  {lines.map((ln, idx) => {
+            <div ref={editorScrollRef} className="hdl-editor-wrap">
+              <div className="hdl-editor-inner">
+                <div className="hdl-editor-gutter" aria-hidden="true">
+                  {lines.map((_, idx) => {
                     const sev = diagByLine.get(idx + 1);
                     const ignoredReason = ignoredByLine.get(idx + 1);
                     const cls =
                       sev === 'error'
-                        ? 'hl-err'
+                        ? 'ln-err'
                         : sev === 'warning'
-                          ? 'hl-warn'
+                          ? 'ln-warn'
                           : ignoredReason
-                            ? 'hl-ignored'
+                            ? 'ln-ignored'
                             : '';
                     return (
-                      <div key={idx} className={`hdl-ed-hl-line ${cls}`}>
-                        {highlightHdlLine(ln)}
+                      <div
+                        key={idx}
+                        className={`hdl-editor-ln ${cls}`}
+                        title={ignoredReason ? `論理合成で無視: ${ignoredReason}` : undefined}
+                      >
+                        {sev ? (
+                          <span className={`hdl-ln-dot ${sev}`} />
+                        ) : ignoredReason ? (
+                          <span className="hdl-ln-dot ignored" />
+                        ) : null}
+                        <span>{idx + 1}</span>
                       </div>
                     );
                   })}
-                </pre>
-                <textarea
-                  ref={textareaRef}
-                  className="hdl-editor-textarea"
-                  value={activeSource}
-                  onChange={(e) => {
-                    const el = e.currentTarget;
-                    undoStackRef.current.push({
-                      value: activeSource,
-                      s: el.selectionStart,
-                      e: el.selectionEnd,
-                    });
-                    if (undoStackRef.current.length > 100) undoStackRef.current.shift();
-                    redoStackRef.current = [];
-                    handleEditChange(e.target.value);
-                  }}
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    if (gutterRef.current) gutterRef.current.scrollTop = el.scrollTop;
-                    if (highlightRef.current) {
-                      highlightRef.current.scrollTop = el.scrollTop;
-                      highlightRef.current.scrollLeft = el.scrollLeft;
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    const el = e.currentTarget;
-                    const mod = e.ctrlKey || e.metaKey;
-                    const k = e.key.toLowerCase();
+                </div>
+                <div className="hdl-editor-stage">
+                  <pre className="hdl-editor-highlight" aria-hidden="true">
+                    {lines.map((ln, idx) => {
+                      const sev = diagByLine.get(idx + 1);
+                      const ignoredReason = ignoredByLine.get(idx + 1);
+                      const cls =
+                        sev === 'error'
+                          ? 'hl-err'
+                          : sev === 'warning'
+                            ? 'hl-warn'
+                            : ignoredReason
+                              ? 'hl-ignored'
+                              : '';
+                      return (
+                        <div key={idx} className={`hdl-ed-hl-line ${cls}`}>
+                          {highlightHdlLine(ln)}
+                        </div>
+                      );
+                    })}
+                  </pre>
+                  <textarea
+                    ref={textareaRef}
+                    className="hdl-editor-textarea"
+                    value={activeSource}
+                    wrap="off"
+                    onChange={(e) => {
+                      const el = e.currentTarget;
+                      undoStackRef.current.push({
+                        value: activeSource,
+                        s: el.selectionStart,
+                        e: el.selectionEnd,
+                      });
+                      if (undoStackRef.current.length > 100) undoStackRef.current.shift();
+                      redoStackRef.current = [];
+                      handleEditChange(e.target.value);
+                    }}
+                    onScroll={(e) => {
+                      // Outer .hdl-editor-wrap owns all scrolling so trackpad overscroll
+                      // cannot detach the caret from highlighted text.
+                      if (e.currentTarget.scrollTop !== 0) e.currentTarget.scrollTop = 0;
+                      if (e.currentTarget.scrollLeft !== 0) e.currentTarget.scrollLeft = 0;
+                    }}
+                    onKeyDown={(e) => {
+                      const el = e.currentTarget;
+                      const mod = e.ctrlKey || e.metaKey;
+                      const k = e.key.toLowerCase();
 
-                    // Undo / Redo inside HDL editor
-                    if (mod && k === 'z' && !e.shiftKey) {
-                      const prevSnap = undoStackRef.current.pop();
-                      if (prevSnap) {
-                        e.preventDefault();
-                        redoStackRef.current.push({
-                          value: activeSource,
-                          s: el.selectionStart,
-                          e: el.selectionEnd,
-                        });
-                        handleEditChange(prevSnap.value);
-                        requestAnimationFrame(() => {
-                          el.selectionStart = prevSnap.s;
-                          el.selectionEnd = prevSnap.e;
-                        });
+                      // Undo / Redo inside HDL editor
+                      if (mod && k === 'z' && !e.shiftKey) {
+                        const prevSnap = undoStackRef.current.pop();
+                        if (prevSnap) {
+                          e.preventDefault();
+                          redoStackRef.current.push({
+                            value: activeSource,
+                            s: el.selectionStart,
+                            e: el.selectionEnd,
+                          });
+                          handleEditChange(prevSnap.value);
+                          requestAnimationFrame(() => {
+                            el.selectionStart = prevSnap.s;
+                            el.selectionEnd = prevSnap.e;
+                          });
+                        }
+                        return;
                       }
-                      return;
-                    }
-                    if ((mod && k === 'y') || (mod && e.shiftKey && k === 'z')) {
-                      const nextSnap = redoStackRef.current.pop();
-                      if (nextSnap) {
-                        e.preventDefault();
-                        undoStackRef.current.push({
-                          value: activeSource,
-                          s: el.selectionStart,
-                          e: el.selectionEnd,
-                        });
-                        handleEditChange(nextSnap.value);
-                        requestAnimationFrame(() => {
-                          el.selectionStart = nextSnap.s;
-                          el.selectionEnd = nextSnap.e;
-                        });
+                      if ((mod && k === 'y') || (mod && e.shiftKey && k === 'z')) {
+                        const nextSnap = redoStackRef.current.pop();
+                        if (nextSnap) {
+                          e.preventDefault();
+                          undoStackRef.current.push({
+                            value: activeSource,
+                            s: el.selectionStart,
+                            e: el.selectionEnd,
+                          });
+                          handleEditChange(nextSnap.value);
+                          requestAnimationFrame(() => {
+                            el.selectionStart = nextSnap.s;
+                            el.selectionEnd = nextSnap.e;
+                          });
+                        }
+                        return;
                       }
-                      return;
-                    }
 
-                    // Ctrl/Cmd+Enter: Synthesize
-                    if (mod && e.key === 'Enter' && !editLocked) {
-                      e.preventDefault();
-                      handleSynthesize();
-                      return;
-                    }
-
-                    // Tab / Shift+Tab: Indent / Outdent
-                    if (e.key === 'Tab') {
-                      e.preventDefault();
-                      applyEditorResult(
-                        el,
-                        indentSelection(
-                          activeSource,
-                          el.selectionStart,
-                          el.selectionEnd,
-                          e.shiftKey,
-                        ),
-                      );
-                      return;
-                    }
-
-                    // Enter: Smart auto-indent
-                    if (e.key === 'Enter' && !mod && !e.altKey) {
-                      e.preventDefault();
-                      applyEditorResult(
-                        el,
-                        insertAutoIndentedNewline(activeSource, el.selectionStart, el.selectionEnd),
-                      );
-                      return;
-                    }
-
-                    // Ctrl/Cmd+X with empty selection: Cut entire current line (VS Code)
-                    if (mod && !e.shiftKey && !e.altKey && k === 'x') {
-                      const res = cutCurrentLine(activeSource, el.selectionStart, el.selectionEnd);
-                      if (res) {
+                      // Ctrl/Cmd+Enter: Synthesize
+                      if (mod && e.key === 'Enter' && !editLocked) {
                         e.preventDefault();
-                        applyEditorResult(el, res);
+                        handleSynthesize();
+                        return;
                       }
-                      return;
-                    }
 
-                    // Ctrl/Cmd+C with empty selection: Copy entire current line (VS Code)
-                    if (mod && !e.shiftKey && !e.altKey && k === 'c') {
-                      const copied = copyCurrentLine(
-                        activeSource,
-                        el.selectionStart,
-                        el.selectionEnd,
-                      );
-                      if (copied !== null) {
+                      // Tab / Shift+Tab: Indent / Outdent
+                      if (e.key === 'Tab') {
                         e.preventDefault();
-                        void navigator.clipboard?.writeText(copied).catch(() => undefined);
-                      }
-                      return;
-                    }
-
-                    // Ctrl/Cmd+Shift+K: Delete current/selected lines (VS Code)
-                    if (mod && e.shiftKey && k === 'k') {
-                      e.preventDefault();
-                      applyEditorResult(
-                        el,
-                        deleteSelectedLines(activeSource, el.selectionStart, el.selectionEnd),
-                      );
-                      return;
-                    }
-
-                    // Ctrl/Cmd+/: Toggle line comment `// ` (VS Code)
-                    if (mod && !e.altKey && e.key === '/') {
-                      e.preventDefault();
-                      applyEditorResult(
-                        el,
-                        toggleLineComment(activeSource, el.selectionStart, el.selectionEnd),
-                      );
-                      return;
-                    }
-
-                    // Alt+Up / Alt+Down: Move lines up/down; Shift+Alt+Up/Down: Duplicate lines (VS Code)
-                    if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-                      e.preventDefault();
-                      const dir: -1 | 1 = e.key === 'ArrowUp' ? -1 : 1;
-                      const res = e.shiftKey
-                        ? duplicateSelectedLines(
+                        applyEditorResult(
+                          el,
+                          indentSelection(
                             activeSource,
                             el.selectionStart,
                             el.selectionEnd,
-                            dir,
-                          )
-                        : moveSelectedLines(activeSource, el.selectionStart, el.selectionEnd, dir);
-                      applyEditorResult(el, res);
-                      return;
-                    }
-                  }}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  placeholder="module ... endmodule"
-                />
+                            e.shiftKey,
+                          ),
+                        );
+                        return;
+                      }
+
+                      // Enter: Smart auto-indent
+                      if (e.key === 'Enter' && !mod && !e.altKey) {
+                        e.preventDefault();
+                        applyEditorResult(
+                          el,
+                          insertAutoIndentedNewline(
+                            activeSource,
+                            el.selectionStart,
+                            el.selectionEnd,
+                          ),
+                        );
+                        return;
+                      }
+
+                      // Ctrl/Cmd+X with empty selection: Cut entire current line (VS Code)
+                      if (mod && !e.shiftKey && !e.altKey && k === 'x') {
+                        const res = cutCurrentLine(
+                          activeSource,
+                          el.selectionStart,
+                          el.selectionEnd,
+                        );
+                        if (res) {
+                          e.preventDefault();
+                          applyEditorResult(el, res);
+                        }
+                        return;
+                      }
+
+                      // Ctrl/Cmd+C with empty selection: Copy entire current line (VS Code)
+                      if (mod && !e.shiftKey && !e.altKey && k === 'c') {
+                        const copied = copyCurrentLine(
+                          activeSource,
+                          el.selectionStart,
+                          el.selectionEnd,
+                        );
+                        if (copied !== null) {
+                          e.preventDefault();
+                          void navigator.clipboard?.writeText(copied).catch(() => undefined);
+                        }
+                        return;
+                      }
+
+                      // Ctrl/Cmd+Shift+K: Delete current/selected lines (VS Code)
+                      if (mod && e.shiftKey && k === 'k') {
+                        e.preventDefault();
+                        applyEditorResult(
+                          el,
+                          deleteSelectedLines(activeSource, el.selectionStart, el.selectionEnd),
+                        );
+                        return;
+                      }
+
+                      // Ctrl/Cmd+/: Toggle line comment `// ` (VS Code)
+                      if (mod && !e.altKey && e.key === '/') {
+                        e.preventDefault();
+                        applyEditorResult(
+                          el,
+                          toggleLineComment(activeSource, el.selectionStart, el.selectionEnd),
+                        );
+                        return;
+                      }
+
+                      // Alt+Up / Alt+Down: Move lines up/down; Shift+Alt+Up/Down: Duplicate lines (VS Code)
+                      if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                        e.preventDefault();
+                        const dir: -1 | 1 = e.key === 'ArrowUp' ? -1 : 1;
+                        const res = e.shiftKey
+                          ? duplicateSelectedLines(
+                              activeSource,
+                              el.selectionStart,
+                              el.selectionEnd,
+                              dir,
+                            )
+                          : moveSelectedLines(
+                              activeSource,
+                              el.selectionStart,
+                              el.selectionEnd,
+                              dir,
+                            );
+                        applyEditorResult(el, res);
+                        return;
+                      }
+                    }}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="module ... endmodule"
+                  />
+                </div>
               </div>
             </div>
           ) : (

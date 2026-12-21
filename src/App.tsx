@@ -38,8 +38,10 @@ import { buildFeedbackIssueUrl } from './core/feedback';
 import {
   createBlankLogicProject,
   NewProjectChoice,
+  shouldConfirmBeforeLoadSample,
   shouldConfirmBeforeNewProject,
 } from './core/projectLifecycle';
+import { resolveOpenTabIds } from './core/tabs';
 import { GateInstance, GateType, Point, ProjectDocument, Wire } from './core/types';
 import { APP_VERSION } from './core/version';
 import { useCloudSync } from './store/useCloudSync';
@@ -151,7 +153,9 @@ export const App: React.FC = () => {
   const [showSymbolModal, setShowSymbolModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showConflictModal, setShowConflictModal] = useState(false);
-  const [showNewProjectModal, setShowNewProjectModal] = useState(false);
+  const [pendingReplaceAction, setPendingReplaceAction] = useState<
+    null | { kind: 'new_project' } | { kind: 'load_sample' }
+  >(null);
   const pristineBlankFpRef = useRef<string | null>(null);
   const [hdlSourceCircuitId, setHdlSourceCircuitId] = useState<string | null>(null);
 
@@ -812,10 +816,22 @@ export const App: React.FC = () => {
       cloudSync.detachToLocal();
       setHdlSourceCircuitId(null);
       store.replaceProjectDocument(blank);
-      setShowNewProjectModal(false);
+      setPendingReplaceAction(null);
       store.showToast(toastMsg);
     },
     [cloudSync, project.settings, store],
+  );
+
+  const applySampleProject = useCallback(
+    (toastMsg?: string) => {
+      pristineBlankFpRef.current = null;
+      cloudSync.detachToLocal();
+      setHdlSourceCircuitId(null);
+      store.loadSampleProject();
+      setPendingReplaceAction(null);
+      if (toastMsg) store.showToast(toastMsg);
+    },
+    [cloudSync, store],
   );
 
   const handleRequestNewProject = () => {
@@ -830,27 +846,50 @@ export const App: React.FC = () => {
       resetToBlankProject();
       return;
     }
-    setShowNewProjectModal(true);
+    setPendingReplaceAction({ kind: 'new_project' });
   };
 
-  const handleNewProjectChoice = async (choice: NewProjectChoice) => {
-    if (choice === 'cancel') {
-      setShowNewProjectModal(false);
+  const handleRequestLoadSample = () => {
+    const openTabCount = resolveOpenTabIds(project).length;
+    if (!shouldConfirmBeforeLoadSample(openTabCount)) {
+      applySampleProject();
       return;
     }
+    setPendingReplaceAction({ kind: 'load_sample' });
+  };
+
+  const handleReplaceChoice = async (choice: NewProjectChoice) => {
+    const action = pendingReplaceAction;
+    if (choice === 'cancel' || !action) {
+      setPendingReplaceAction(null);
+      return;
+    }
+    const execute = (msg: string) => {
+      if (action.kind === 'load_sample') {
+        applySampleProject(msg);
+      } else {
+        resetToBlankProject(msg);
+      }
+    };
+    const doneLabel =
+      action.kind === 'load_sample' ? 'サンプルを読み込みました' : '新規プロジェクトを作成しました';
     if (choice === 'save_cloud') {
       const saved = await cloudSync.saveToCloudNow();
       if (saved) {
-        resetToBlankProject('クラウドへ保存し、新規プロジェクトを作成しました');
+        execute(`クラウドへ保存し、${doneLabel}`);
       }
       return;
     }
     if (choice === 'save_local') {
       handleSaveProject();
-      resetToBlankProject('ローカルへ保存し、新規プロジェクトを作成しました');
+      execute(`ローカルへ保存し、${doneLabel}`);
       return;
     }
-    resetToBlankProject('前のプロジェクトを破棄し、新規プロジェクトを作成しました');
+    execute(
+      action.kind === 'load_sample'
+        ? '前のタブを閉じてサンプルを読み込みました'
+        : '前のプロジェクトを破棄し、新規プロジェクトを作成しました',
+    );
   };
 
   const handleLoadProjectFile = (file: File) => {
@@ -955,10 +994,7 @@ export const App: React.FC = () => {
           });
           window.open(url, '_blank', 'noopener,noreferrer');
         }}
-        onLoadSample={() => {
-          cloudSync.detachToLocal();
-          store.loadSampleProject();
-        }}
+        onLoadSample={handleRequestLoadSample}
         cloudSync={{
           authChecked: cloudSync.authChecked,
           user: cloudSync.user,
@@ -1394,14 +1430,16 @@ export const App: React.FC = () => {
 
       {showShortcutsModal && <ShortcutsModal onClose={() => setShowShortcutsModal(false)} />}
 
-      {showNewProjectModal && (
+      {pendingReplaceAction && (
         <NewProjectModal
+          mode={pendingReplaceAction.kind}
+          openTabCount={resolveOpenTabIds(project).length}
           projectName={project.name}
           userLoggedIn={Boolean(cloudSync.user)}
           linkedProjectId={cloudSync.syncState.projectId}
           syncStatus={cloudSync.syncState.status}
           busy={cloudSync.busyAction}
-          onChoice={(choice) => void handleNewProjectChoice(choice)}
+          onChoice={(choice) => void handleReplaceChoice(choice)}
         />
       )}
 

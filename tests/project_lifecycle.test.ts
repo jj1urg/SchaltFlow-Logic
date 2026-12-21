@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createBlankLogicProject,
+  shouldConfirmBeforeLoadSample,
   shouldConfirmBeforeNewProject,
 } from '../src/core/projectLifecycle';
 
@@ -44,5 +45,11 @@ describe('SchaltFlow Logic — New Project 4-choice lifecycle', () => {
         isPristineBlank: false,
       }),
     ).toBe(true);
+  });
+
+  it('requires confirmation before loading a sample whenever at least one tab remains open', () => {
+    expect(shouldConfirmBeforeLoadSample(0)).toBe(false);
+    expect(shouldConfirmBeforeLoadSample(1)).toBe(true);
+    expect(shouldConfirmBeforeLoadSample(3)).toBe(true);
   });
 });

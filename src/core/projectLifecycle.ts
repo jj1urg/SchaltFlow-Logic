@@ -16,6 +16,14 @@ export function shouldConfirmBeforeNewProject(params: NewProjectGuardParams): bo
   return true;
 }
 
+/**
+ * Loading a sample replaces open workspace tabs. Confirm whenever at least one
+ * tab remains open so the user is never surprised by overwritten tabs.
+ */
+export function shouldConfirmBeforeLoadSample(openTabCount: number): boolean {
+  return openTabCount > 0;
+}
+
 export function createBlankLogicProject(
   currentSettings?: Partial<ProjectSettings>,
 ): ProjectDocument {

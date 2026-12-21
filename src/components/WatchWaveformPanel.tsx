@@ -17,12 +17,18 @@ import {
   getDefaultWatchPin,
   makePinWatchId,
   makeWireWatchId,
+  resolveWatchFracBits,
   WatchRadix,
   WatchSampleEntry,
   WatchTarget,
   WaveformStep,
 } from '../core/debug';
 import { OverbarText } from './OverbarText';
+import {
+  clampWatchMenuPosition,
+  WatchContextMenuState,
+  WatchDisplayContextMenu,
+} from './WatchDisplayContextMenu';
 import {
   BIT_0,
   BIT_1,
@@ -57,6 +63,22 @@ interface WatchWaveformPanelProps {
 const ROW_H = 30;
 const AXIS_H = 22;
 
+function truncateCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (maxWidth <= 6) return '';
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  const ellipsis = '…';
+  const ellW = ctx.measureText(ellipsis).width;
+  if (ellW >= maxWidth) return '';
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(text.slice(0, mid)).width + ellW <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? `${text.slice(0, lo)}${ellipsis}` : ellipsis;
+}
+
 export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
   circuit,
   project,
@@ -77,14 +99,31 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
 }) => {
   const [height, setHeight] = useState(235);
   const [globalRadix, setGlobalRadix] = useState<WatchRadix>('auto');
+  const [globalFracBits, setGlobalFracBits] = useState(0);
   const [stepPx, setStepPx] = useState(44);
   const [hoveredStepIdx, setHoveredStepIdx] = useState<number | null>(null);
   const [quickPickVal, setQuickPickVal] = useState('');
+  const [watchMenu, setWatchMenu] = useState<WatchContextMenuState | null>(null);
 
   const listScrollRef = useRef<HTMLDivElement>(null);
   const waveScrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const resizeRef = useRef<{ startY: number; origH: number } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  const openWatchMenuAt = (t: WatchTarget, width: number, clientX: number, clientY: number) => {
+    const pos = clampWatchMenuPosition(clientX, clientY, width);
+    setWatchMenu({ targetId: t.id, label: t.label, width, x: pos.x, y: pos.y });
+  };
 
   const circuitTargets = useMemo(
     () => targets.filter((t) => t.circuitId === circuit.id),
@@ -293,6 +332,7 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
       const firstVal = history.find((h) => h.values[target.id])?.values[target.id]?.value;
       const isBus = (firstVal?.width ?? 1) > 1;
       const radix = effectiveRadix(target);
+      const fracBits = resolveWatchFracBits(target, globalFracBits);
 
       if (!isBus) {
         // --- 1-bit digital square waveform ---
@@ -391,8 +431,9 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
           ctx.lineWidth = 1.5;
           ctx.stroke();
 
-          // Label inside bus plateau
-          const text = formatWatchValue(startEntry?.value, radix);
+          // Label inside bus plateau (truncate cleanly with ellipsis when wider than plateau)
+          const rawText = formatWatchValue(startEntry?.value, radix, fracBits);
+          const availW = Math.max(0, w - bev * 2 - 6);
           ctx.save();
           ctx.beginPath();
           ctx.rect(x0 + bev + 2, yHi, Math.max(0, w - bev * 2 - 4), yLo - yHi);
@@ -401,7 +442,8 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
           ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(text, (x0 + x1) / 2, yMid + 0.5);
+          const fitted = truncateCanvasText(ctx, rawText, availW);
+          if (fitted) ctx.fillText(fitted, (x0 + x1) / 2, yMid + 0.5);
           ctx.restore();
 
           i = j;
@@ -421,7 +463,16 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
       ctx.lineTo(hx + stepPx / 2, canvasH);
       ctx.stroke();
     }
-  }, [circuitTargets, history, stepPx, canvasW, canvasH, hoveredStepIdx, globalRadix]);
+  }, [
+    circuitTargets,
+    history,
+    stepPx,
+    canvasW,
+    canvasH,
+    hoveredStepIdx,
+    globalRadix,
+    globalFracBits,
+  ]);
 
   const handleWaveMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -537,6 +588,26 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
             <option value="signed">SIGNED</option>
           </select>
 
+          <label
+            className={`watch-frac-pill ${globalFracBits > 0 ? 'active' : ''}`}
+            title="全体の固定小数点 小数部ビット数 (0=整数、例: Q0.13 なら 13)"
+          >
+            <span>小数bit</span>
+            <input
+              type="number"
+              className="watch-frac-input"
+              min={0}
+              max={32}
+              value={globalFracBits}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setGlobalFracBits(
+                  Number.isFinite(v) ? Math.max(0, Math.min(32, Math.round(v))) : 0,
+                );
+              }}
+            />
+          </label>
+
           <div className="hdl-seg-group" title="波形ステップ幅">
             {[28, 44, 68].map((px, i) => (
               <button
@@ -582,7 +653,7 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
             }}
           >
             <div className="watch-list-head">
-              <span>信号名</span>
+              <span>信号名 · 右クリックで設定</span>
               <span>
                 {hoveredStepIdx !== null ? `#${history[hoveredStepIdx]?.step}` : '現在値'}
               </span>
@@ -598,20 +669,69 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
                       : SIGNAL_COLORS[bit]
                     : '#64748b';
                 const radix = effectiveRadix(t);
-                const displayVal = simActive && entry ? formatWatchValue(entry.value, radix) : '--';
+                const fracBits = resolveWatchFracBits(t, globalFracBits);
+                const displayVal =
+                  simActive && entry ? formatWatchValue(entry.value, radix, fracBits) : '--';
                 const bw = entry?.value.width ?? 1;
 
                 return (
-                  <div key={t.id} className="watch-row" style={{ height: ROW_H }}>
+                  <div
+                    key={t.id}
+                    className="watch-row"
+                    style={{ height: ROW_H }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      openWatchMenuAt(t, bw, e.clientX, e.clientY);
+                    }}
+                    onTouchStart={(e) => {
+                      if (e.touches.length !== 1) {
+                        cancelLongPress();
+                        return;
+                      }
+                      const touch = e.touches[0];
+                      longPressOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        openWatchMenuAt(t, bw, touch.clientX, touch.clientY);
+                        longPressTimerRef.current = null;
+                      }, 450);
+                    }}
+                    onTouchMove={(e) => {
+                      const origin = longPressOriginRef.current;
+                      if (!origin || e.touches.length !== 1) return;
+                      const touch = e.touches[0];
+                      if (Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 8) {
+                        cancelLongPress();
+                      }
+                    }}
+                    onTouchEnd={cancelLongPress}
+                    onTouchCancel={cancelLongPress}
+                  >
                     <span className="watch-dot" style={{ backgroundColor: color }} />
-                    <span className="watch-name" title={t.label}>
+                    <span
+                      className="watch-name"
+                      title={`${t.label} (右クリックで基数・固定小数点を変更)`}
+                    >
                       <OverbarText text={t.label} />
                     </span>
                     {bw > 1 && <span className="watch-width">{bw}b</span>}
+                    {bw > 1 && (
+                      <button
+                        type="button"
+                        className={`watch-q-badge ${fracBits > 0 ? 'active' : 'muted'}`}
+                        title={`固定小数点: 小数部 ${fracBits} bit — クリックまたは右クリックで設定`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          openWatchMenuAt(t, bw, rect.left, rect.bottom + 4);
+                        }}
+                      >
+                        {fracBits > 0 ? `Q${fracBits}` : 'Q'}
+                      </button>
+                    )}
                     <span
                       className="watch-val"
                       style={{ color }}
-                      title="クリックで表示基数を切替"
+                      title={`${displayVal} — クリックで基数切替 / 右クリックで詳細設定`}
                       onClick={() => {
                         const order: WatchRadix[] = ['auto', 'hex', 'bin', 'dec', 'signed'];
                         const next = order[(order.indexOf(t.radix) + 1) % order.length];
@@ -670,6 +790,21 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
           </div>
         </div>
       )}
+      {watchMenu &&
+        (() => {
+          const targetObj = circuitTargets.find((ct) => ct.id === watchMenu.targetId);
+          if (!targetObj) return null;
+          return (
+            <WatchDisplayContextMenu
+              menu={watchMenu}
+              target={targetObj}
+              globalRadix={globalRadix}
+              globalFracBits={globalFracBits}
+              onUpdateTarget={onUpdateTarget}
+              onClose={() => setWatchMenu(null)}
+            />
+          );
+        })()}
     </section>
   );
 };

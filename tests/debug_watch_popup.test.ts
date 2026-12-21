@@ -11,6 +11,7 @@ import {
   parseStoredWatchTargets,
   pruneWatchTargets,
   resolveLiveSubcircuitPath,
+  resolveWatchFracBits,
   sampleWatchedSignals,
   WatchTarget,
   WaveformStep,
@@ -448,5 +449,45 @@ describe('Live Subcircuit Popup & Signal Watch / Waveform Helpers', () => {
     expect(body).toContain('fine pointer (touch: off) / mode: trackpad');
     expect(body).toContain('sim=realtime, route=grid');
     expect(body).not.toContain('131.0.0.0');
+  });
+
+  it('10. supports fixed-point fractional bit formatting and persistence in signal watch targets', () => {
+    // 14-bit Q0.13 peak sine (+8191 / 8192 = 0.999878)
+    const peakSin = fromInt(0x1fff, 14);
+    expect(formatWatchValue(peakSin, 'signed', 13)).toBe('0.999878');
+    // 'auto' with fracBits > 0 defaults cleanly to signed decimal fixed-point
+    expect(formatWatchValue(peakSin, 'auto', 13)).toBe('0.999878');
+    // Explicit hex & bin with fractional bits insert the binary/hex radix point
+    expect(formatWatchValue(fromInt(0xc8, 8), 'signed', 4)).toBe('-3.5');
+    expect(formatWatchValue(fromInt(0xc8, 8), 'dec', 4)).toBe('12.5');
+    expect(formatWatchValue(fromInt(0xc8, 8), 'hex', 4)).toBe('0xC.8');
+    expect(formatWatchValue(fromInt(0xc8, 8), 'bin', 4)).toBe('1100.1000');
+
+    // Per-target fracBits override vs global fallback
+    const tInherit: WatchTarget = {
+      id: 'w1',
+      circuitId: 'c1',
+      kind: 'wire',
+      wireId: 'w1',
+      label: 'sin_out',
+      radix: 'auto',
+    };
+    const tOverride: WatchTarget = { ...tInherit, fracBits: 13 };
+    const tForcedZero: WatchTarget = { ...tInherit, fracBits: 0 };
+    expect(resolveWatchFracBits(tInherit, 8)).toBe(8);
+    expect(resolveWatchFracBits(tOverride, 8)).toBe(13);
+    expect(resolveWatchFracBits(tForcedZero, 8)).toBe(0);
+
+    // Persisted watch targets preserve valid fracBits cleanly
+    const parsed = parseStoredWatchTargets(
+      JSON.stringify([
+        { ...tOverride, fracBits: 13 },
+        { ...tInherit, id: 'w2', wireId: 'w2', fracBits: -5 },
+        { ...tInherit, id: 'w3', wireId: 'w3', fracBits: 99 },
+      ]),
+    );
+    expect(parsed[0].fracBits).toBe(13);
+    expect(parsed[1].fracBits).toBe(0);
+    expect(parsed[2].fracBits).toBe(32);
   });
 });

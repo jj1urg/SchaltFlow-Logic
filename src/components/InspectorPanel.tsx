@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -28,6 +28,11 @@ import {
 import { formatWatchValue, sampleWatchedSignals, WatchRadix, WatchTarget } from '../core/debug';
 import { clampMemAddrBits, MAX_MEM_ADDR_BITS } from '../core/memoryData';
 import { OverbarText } from './OverbarText';
+import {
+  clampWatchMenuPosition,
+  WatchContextMenuState,
+  WatchDisplayContextMenu,
+} from './WatchDisplayContextMenu';
 import {
   BIT_X,
   dominantState,
@@ -377,6 +382,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onCloseSidebar,
 }) => {
   const activeWatchTargets = circuit ? watchTargets.filter((t) => t.circuitId === circuit.id) : [];
+  const [watchMenu, setWatchMenu] = useState<WatchContextMenuState | null>(null);
+  const watchLongPressRef = useRef<number | null>(null);
+  const watchLongOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cancelWatchLongPress = () => {
+    if (watchLongPressRef.current !== null) {
+      window.clearTimeout(watchLongPressRef.current);
+      watchLongPressRef.current = null;
+    }
+    watchLongOriginRef.current = null;
+  };
+
+  const openWatchMenuAt = (t: WatchTarget, width: number, clientX: number, clientY: number) => {
+    const pos = clampWatchMenuPosition(clientX, clientY, width);
+    setWatchMenu({ targetId: t.id, label: t.label, width, x: pos.x, y: pos.y });
+  };
   const sampledWatch =
     circuit && simActive && snapshot && activeWatchTargets.length > 0
       ? sampleWatchedSignals(activeWatchTargets, circuit, project, snapshot)
@@ -512,7 +533,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 const stateLabel = xCause ? X_CAUSE_LABELS[xCause] : SIGNAL_LABELS[bit];
 
                 return (
-                  <div key={t.id} className="live-signal-card inspector-watch-card">
+                  <div
+                    key={t.id}
+                    className="live-signal-card inspector-watch-card"
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      openWatchMenuAt(t, val?.width ?? 1, e.clientX, e.clientY);
+                    }}
+                    onTouchStart={(e) => {
+                      if (e.touches.length !== 1) {
+                        cancelWatchLongPress();
+                        return;
+                      }
+                      const touch = e.touches[0];
+                      watchLongOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                      watchLongPressRef.current = window.setTimeout(() => {
+                        openWatchMenuAt(t, val?.width ?? 1, touch.clientX, touch.clientY);
+                        watchLongPressRef.current = null;
+                      }, 450);
+                    }}
+                    onTouchMove={(e) => {
+                      const origin = watchLongOriginRef.current;
+                      if (!origin || e.touches.length !== 1) return;
+                      const touch = e.touches[0];
+                      if (Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 8) {
+                        cancelWatchLongPress();
+                      }
+                    }}
+                    onTouchEnd={cancelWatchLongPress}
+                    onTouchCancel={cancelWatchLongPress}
+                  >
                     <div className="signal-card-header inspector-watch-card-head">
                       <span className="inspector-watch-label" title={t.label}>
                         <OverbarText text={t.label} />
@@ -544,23 +594,69 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                     </div>
                     {simActive && val ? (
-                      <div className="signal-readout">
-                        <span className="signal-dot" style={{ backgroundColor: dotColor }} />
-                        <span
-                          className="signal-val inspector-watch-val"
-                          title="クリックで表示基数を切替 (自動/HEX/BIN/DEC/SIGNED)"
-                          onClick={() => {
-                            const order: WatchRadix[] = ['auto', 'hex', 'bin', 'dec', 'signed'];
-                            const next = order[(order.indexOf(t.radix) + 1) % order.length];
-                            onUpdateWatchTarget(t.id, { radix: next });
-                          }}
-                        >
-                          {formatWatchValue(val, t.radix)}
-                        </span>
-                        <span className="signal-meta">
-                          ({val.width} bit · 状態: {stateLabel})
-                        </span>
-                      </div>
+                      <>
+                        <div className="signal-readout">
+                          <span className="signal-dot" style={{ backgroundColor: dotColor }} />
+                          <span
+                            className="signal-val inspector-watch-val"
+                            title="クリックで表示基数を切替 (自動/HEX/BIN/DEC/SIGNED)"
+                            onClick={() => {
+                              const order: WatchRadix[] = ['auto', 'hex', 'bin', 'dec', 'signed'];
+                              const next = order[(order.indexOf(t.radix) + 1) % order.length];
+                              onUpdateWatchTarget(t.id, { radix: next });
+                            }}
+                          >
+                            {formatWatchValue(val, t.radix, t.fracBits ?? 0)}
+                          </span>
+                        </div>
+                        <div className="inspector-watch-meta-row">
+                          <span className="signal-meta">
+                            ({val.width} bit · 状態: {stateLabel})
+                          </span>
+                          {val.width > 1 && (
+                            <div className="inspector-watch-fmt-controls">
+                              <select
+                                className="inspector-watch-radix-select"
+                                value={t.radix}
+                                onChange={(e) =>
+                                  onUpdateWatchTarget(t.id, {
+                                    radix: e.target.value as WatchRadix,
+                                  })
+                                }
+                                title="表示基数"
+                              >
+                                <option value="auto">自動</option>
+                                <option value="hex">HEX</option>
+                                <option value="bin">BIN</option>
+                                <option value="dec">DEC</option>
+                                <option value="signed">SIGNED</option>
+                              </select>
+                              <label
+                                className="inspector-watch-q-label"
+                                title="固定小数点の小数部ビット数 (0=整数、例: Q0.13 なら 13)"
+                              >
+                                <span>Q</span>
+                                <input
+                                  type="number"
+                                  className="inspector-watch-q-input"
+                                  min={0}
+                                  max={val.width}
+                                  value={t.fracBits ?? 0}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    const nextF = Number.isFinite(v)
+                                      ? Math.max(0, Math.min(val.width, Math.round(v)))
+                                      : 0;
+                                    onUpdateWatchTarget(t.id, {
+                                      fracBits: nextF > 0 ? nextF : undefined,
+                                    });
+                                  }}
+                                />
+                              </label>
+                            </div>
+                          )}
+                        </div>
+                      </>
                     ) : (
                       <div className="muted-text">シミュレーション停止中</div>
                     )}
@@ -571,6 +667,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
       </div>
+      {watchMenu &&
+        (() => {
+          const targetObj = activeWatchTargets.find((wt) => wt.id === watchMenu.targetId);
+          if (!targetObj) return null;
+          return (
+            <WatchDisplayContextMenu
+              menu={watchMenu}
+              target={targetObj}
+              onUpdateTarget={onUpdateWatchTarget}
+              onClose={() => setWatchMenu(null)}
+            />
+          );
+        })()}
     </aside>
   );
 };

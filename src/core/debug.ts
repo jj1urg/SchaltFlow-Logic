@@ -91,6 +91,8 @@ export interface WatchTarget {
   pinId?: string;
   label: string;
   radix: WatchRadix;
+  /** Optional per-target fixed-point fractional bit width (`undefined` = inherit global) */
+  fracBits?: number;
 }
 
 export interface WatchSampleEntry {
@@ -259,19 +261,36 @@ export function appendWaveformStep(
   return next;
 }
 
-/** Format a 4-state LogicValue using the watch panel's chosen radix */
-export function formatWatchValue(val: LogicValue | undefined, radix: WatchRadix): string {
+/** Resolve effective fixed-point fractional bits for a watch target (per-target override or global fallback) */
+export function resolveWatchFracBits(
+  target: Pick<WatchTarget, 'fracBits'>,
+  globalFracBits = 0,
+): number {
+  const raw = target.fracBits !== undefined ? target.fracBits : globalFracBits;
+  return Number.isFinite(raw) ? Math.max(0, Math.min(32, Math.round(raw))) : 0;
+}
+
+/** Format a 4-state LogicValue using the watch panel's chosen radix and optional fixed-point fractional bits */
+export function formatWatchValue(
+  val: LogicValue | undefined,
+  radix: WatchRadix,
+  fracBits = 0,
+): string {
   if (!val) return '-';
+  const f = Number.isFinite(fracBits) ? Math.max(0, Math.min(val.width, Math.round(fracBits))) : 0;
   if (radix === 'auto') {
-    return formatValue(val, val.width > 1 ? 'hex' : 'bin');
+    if (f > 0 && val.width > 1) {
+      return formatValue(val, 'signed', f);
+    }
+    return formatValue(val, val.width > 1 ? 'hex' : 'bin', 0);
   }
   if (radix === 'bin' || radix === 'hex') {
-    return formatValue(val, radix);
+    return formatValue(val, radix, f);
   }
   if (toUnsignedInt(val) === null) {
-    return formatValue(val, 'bin');
+    return formatValue(val, 'bin', f);
   }
-  return formatValue(val, radix);
+  return formatValue(val, radix, f);
 }
 
 const VALID_RADICES = new Set<WatchRadix>(['auto', 'bin', 'hex', 'dec', 'signed']);
@@ -299,6 +318,10 @@ export function parseStoredWatchTargets(raw: string | null | undefined): WatchTa
       }
       const radix: WatchRadix = t.radix && VALID_RADICES.has(t.radix) ? t.radix : 'auto';
       const label = typeof t.label === 'string' && t.label.trim() ? t.label.trim() : t.id;
+      const fracBits =
+        typeof t.fracBits === 'number' && Number.isFinite(t.fracBits)
+          ? Math.max(0, Math.min(32, Math.round(t.fracBits)))
+          : undefined;
       seen.add(t.id);
       out.push({
         id: t.id,
@@ -309,6 +332,7 @@ export function parseStoredWatchTargets(raw: string | null | undefined): WatchTa
         pinId: t.pinId,
         label,
         radix,
+        ...(fracBits !== undefined ? { fracBits } : {}),
       });
     }
     return out;

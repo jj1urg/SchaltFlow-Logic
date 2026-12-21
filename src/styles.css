@@ -1099,20 +1099,31 @@ body,
 
 .signal-readout {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px;
+  min-width: 0;
 }
 
 .signal-dot {
   width: 12px;
   height: 12px;
   border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 4px;
 }
 
 .signal-val {
   font-size: 16px;
   font-weight: 800;
   font-family: ui-monospace, monospace;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 120px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  white-space: normal;
+  line-height: 1.35;
 }
 
 .signal-meta {
@@ -3985,6 +3996,8 @@ body,
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
   box-sizing: border-box;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .watch-row:nth-child(even) {
@@ -3999,8 +4012,8 @@ body,
 }
 
 .watch-name {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 56px;
+  min-width: 48px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4016,12 +4029,273 @@ body,
   flex-shrink: 0;
 }
 
-.watch-val {
+.watch-q-badge {
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+  font-family: inherit;
+  font-size: 9.5px;
   font-weight: 700;
-  min-width: 44px;
-  text-align: right;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.watch-q-badge.muted {
+  border-color: rgba(148, 163, 184, 0.3);
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.watch-row:hover .watch-q-badge.muted,
+.watch-row:focus-within .watch-q-badge.muted,
+.touch-ui .watch-q-badge.muted {
+  opacity: 1;
+}
+
+.watch-q-badge:hover {
+  border-color: #34d399;
+  background: rgba(52, 211, 153, 0.28);
+}
+
+.watch-val {
+  font-weight: 700;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  cursor: pointer;
+}
+
+.watch-frac-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.watch-frac-pill.active {
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+
+.watch-frac-input {
+  width: 38px;
+  background: #070b14;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: right;
+  padding: 1px 4px;
+}
+
+.inspector-watch-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.inspector-watch-fmt-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inspector-watch-radix-select {
+  background: #070b14;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--text-main);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 4px;
+}
+
+.inspector-watch-q-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: #070b14;
+  color: #6ee7b7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.inspector-watch-q-input {
+  width: 36px;
+  background: transparent;
+  border: none;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: right;
+  outline: none;
+}
+
+/* --- Watch Display Context Menu (matching Digital's right-click signal menu) --- */
+.watch-context-menu {
+  position: fixed;
+  z-index: 950;
+  min-width: 224px;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.98);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.watch-ctx-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.watch-ctx-sig {
+  color: var(--text-main);
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watch-ctx-width {
+  color: var(--text-muted);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.watch-ctx-section {
+  padding: 4px 8px 2px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+
+.watch-ctx-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+
+.watch-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.watch-ctx-item:hover {
+  background: rgba(56, 189, 248, 0.14);
+  color: #f8fafc;
+}
+
+.watch-ctx-item.active {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.watch-ctx-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #38bdf8;
+  flex-shrink: 0;
+}
+
+.watch-ctx-fixed-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px 6px;
+}
+
+.watch-ctx-fixed-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.watch-ctx-fixed-input {
+  width: 48px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: #070b14;
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.watch-ctx-mini-btn {
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.watch-ctx-mini-btn:hover:not(:disabled) {
+  border-color: var(--accent-blue);
+  color: var(--text-main);
+}
+
+.watch-ctx-mini-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .watch-val:hover {

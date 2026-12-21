@@ -3228,15 +3228,17 @@ body,
 
 .mod-tree-orphans {
   margin-top: 6px;
-  padding-top: 5px;
+  margin-left: 12px;
+  padding: 5px 0 0 6px;
   border-top: 1px dashed rgba(71, 85, 105, 0.45);
+  border-left: 1px dashed rgba(71, 85, 105, 0.55);
 }
 
 .mod-tree-orphan-hdr {
   font-size: 10px;
   font-weight: 600;
   color: var(--text-muted);
-  padding: 0 6px 3px;
+  padding: 0 4px 3px;
 }
 
 .hdl-dock-main-split {

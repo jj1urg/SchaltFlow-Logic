@@ -1195,6 +1195,16 @@ function evalPureFuncStatements(
               endPos = elseBlk.end;
             }
           }
+          const condVal = evalConst(condExpr, params);
+          if (condVal !== null) {
+            const branchInner = condVal !== 0 ? thenBlk.inner : elseInner;
+            if (branchInner) {
+              const takenEnv = evalPureFuncStatements(branchInner, cur, params, evalConst);
+              for (const [k, v] of takenEnv.entries()) cur.set(k, v);
+            }
+            i = endPos;
+            continue;
+          }
           const thenEnv = evalPureFuncStatements(thenBlk.inner, cur, params, evalConst);
           const elseEnv = elseInner
             ? evalPureFuncStatements(elseInner, cur, params, evalConst)
@@ -1246,6 +1256,8 @@ function evalPureFuncStatements(
         }
         if (endcaseIdx !== -1) {
           const caseBody = src.slice(closeP + 1, endcaseIdx);
+          const constSelVal = evalConst(selExpr, params);
+          let matchedConstEnv: Map<string, string> | null = null;
           const branches: { cond: string; env: Map<string, string> }[] = [];
           let defEnv = new Map(cur);
           let pos = 0;
@@ -1270,12 +1282,28 @@ function evalPureFuncStatements(
             if (/^default\b/.test(labelsRaw)) {
               defEnv = bEnv;
             } else {
-              const conds = splitTopLevelDelim(labelsRaw, ',').map(
+              const labelList = splitTopLevelDelim(labelsRaw, ',');
+              if (constSelVal !== null && matchedConstEnv === null) {
+                for (const lbl of labelList) {
+                  const lv = evalConst(substExprVars(lbl, cur), params);
+                  if (lv !== null && lv === constSelVal) {
+                    matchedConstEnv = bEnv;
+                    break;
+                  }
+                }
+              }
+              const conds = labelList.map(
                 (lbl) => `((${selExpr}) == (${substExprVars(lbl, cur)}))`,
               );
               branches.push({ cond: conds.join(' | '), env: bEnv });
             }
             pos = itemBlk.end;
+          }
+          if (constSelVal !== null) {
+            const chosen = matchedConstEnv ?? defEnv;
+            for (const [k, v] of chosen.entries()) cur.set(k, v);
+            i = afterEndcase;
+            continue;
           }
           const allKeys = new Set<string>(defEnv.keys());
           for (const b of branches) for (const k of b.env.keys()) allKeys.add(k);

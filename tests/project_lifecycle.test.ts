@@ -3,6 +3,7 @@ import {
   createBlankLogicProject,
   shouldConfirmBeforeLoadSample,
   shouldConfirmBeforeNewProject,
+  shouldConfirmBeforeOpenCloudProject,
 } from '../src/core/projectLifecycle';
 
 describe('SchaltFlow Logic — New Project 4-choice lifecycle', () => {
@@ -51,5 +52,40 @@ describe('SchaltFlow Logic — New Project 4-choice lifecycle', () => {
     expect(shouldConfirmBeforeLoadSample(0)).toBe(false);
     expect(shouldConfirmBeforeLoadSample(1)).toBe(true);
     expect(shouldConfirmBeforeLoadSample(3)).toBe(true);
+  });
+
+  it('guards opening a recent cloud project when current work is not synced to cloud', () => {
+    expect(
+      shouldConfirmBeforeOpenCloudProject({
+        targetProjectId: 'p2',
+        linkedProjectId: null,
+        syncStatus: 'local',
+        isPristineBlank: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldConfirmBeforeOpenCloudProject({
+        targetProjectId: 'p2',
+        linkedProjectId: 'p1',
+        syncStatus: 'dirty',
+        isPristineBlank: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldConfirmBeforeOpenCloudProject({
+        targetProjectId: 'p2',
+        linkedProjectId: 'p1',
+        syncStatus: 'synced',
+        isPristineBlank: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldConfirmBeforeOpenCloudProject({
+        targetProjectId: 'p2',
+        linkedProjectId: null,
+        syncStatus: 'local',
+        isPristineBlank: true,
+      }),
+    ).toBe(false);
   });
 });

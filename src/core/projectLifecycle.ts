@@ -10,7 +10,17 @@ export interface NewProjectGuardParams {
   isPristineBlank: boolean;
 }
 
+export interface OpenCloudGuardParams extends NewProjectGuardParams {
+  targetProjectId: string;
+}
+
 export function shouldConfirmBeforeNewProject(params: NewProjectGuardParams): boolean {
+  if (params.isPristineBlank) return false;
+  if (params.linkedProjectId !== null && params.syncStatus === 'synced') return false;
+  return true;
+}
+
+export function shouldConfirmBeforeOpenCloudProject(params: OpenCloudGuardParams): boolean {
   if (params.isPristineBlank) return false;
   if (params.linkedProjectId !== null && params.syncStatus === 'synced') return false;
   return true;

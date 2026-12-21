@@ -475,7 +475,20 @@ function checkModuleBodies(
     }
   }
 
-  // Pre-scan `typedef enum`, `typedef struct`, `interface`, and top-level `parameter`/`localparam` across this file & companion project files
+  // Helper to collect function names declared via `function [automatic|static] [retType] fnName [(...)] ;`
+  const collectFunctionNames = (text: string, target: Set<string>) => {
+    const fnRe = /\bfunction\b([^;]+);/g;
+    let fm: RegExpExecArray | null;
+    while ((fm = fnRe.exec(text)) !== null) {
+      const header = fm[1];
+      const parenIdx = header.indexOf('(');
+      const beforeParen = (parenIdx !== -1 ? header.slice(0, parenIdx) : header).trim();
+      const nm = beforeParen.match(/(\w+)\s*$/);
+      if (nm && !SV_KEYWORDS.has(nm[1])) target.add(nm[1]);
+    }
+  };
+
+  // Pre-scan `typedef enum`, `typedef struct`, `interface`, `function`, and top-level `parameter`/`localparam` across this file & companion project files
   const globalTypedefs = new Set<string>();
   const globalEnumMembers = new Set<string>();
   const scanSharedDecls = (text: string) => {
@@ -501,6 +514,7 @@ function checkModuleBodies(
       globalTypedefs.add(tm[1]);
     }
     const withoutMods = text.replace(/\bmodule\b[\s\S]*?\bendmodule\b/g, ' ');
+    collectFunctionNames(withoutMods, globalEnumMembers);
     const topParamRe =
       /\b(?:parameter|localparam)\s+(?:(?:int|integer|logic|bit|signed|unsigned)\s+)*(?:\[[^\]]+\]\s*)?([^;]+);/g;
     while ((tm = topParamRe.exec(withoutMods)) !== null) {
@@ -540,6 +554,9 @@ function checkModuleBodies(
         if (nm && !SV_KEYWORDS.has(nm[1])) declared.add(nm[1]);
       }
     }
+
+    // Register module-local function names BEFORE masking `function ... endfunction`
+    collectFunctionNames(bodyRaw, declared);
 
     // Mask non-synthesizable blocks (`initial`, `task`, `function`, `property`, `sequence`, `assert`) preserving newlines
     let scanBody = bodyRaw;

@@ -634,45 +634,96 @@ function resolveBitsCalls(expr: string, bitWidths: Map<string, number>): string 
   return cur;
 }
 
-/** Safely evaluate constant integer expressions like "4", "WIDTH-1", "N / 2", "$clog2(RATIO)", "-17'sd32768" without eval */
-function evalParamExpr(expr: string, params: Map<string, number>): number | null {
+/** Safely evaluate constant integer expressions like "4", "WIDTH-1", "100_000_000", "64'(LOCAL_FREQ) << 32", "$clog2(RATIO)", "-17'sd32768" without eval (uses BigInt for 64-bit precision) */
+function evalParamExprBigInt(expr: string, params: Map<string, number>): bigint | null {
   let s = expr.trim();
+  if (!s) return null;
   // Normalize Verilog sized numeric literals (e.g. 17'sd32768, 8'hFF, 4'b1010) to plain integers
   s = s.replace(
-    /\b(?:\d+)?'s?([bhdo])([0-9a-f_]+)\b/gi,
+    /\b(?:\d[\d_]*)?'s?([bhdo])([0-9a-f_]+)\b/gi,
     (full, baseRaw: string, digitsRaw: string) => {
       const digits = digitsRaw.replace(/_/g, '');
-      const radix =
-        baseRaw.toLowerCase() === 'h'
-          ? 16
-          : baseRaw.toLowerCase() === 'b'
-            ? 2
-            : baseRaw.toLowerCase() === 'o'
-              ? 8
-              : 10;
-      const v = parseInt(digits, radix);
-      return Number.isFinite(v) ? String(v) : full;
+      if (!digits) return full;
+      try {
+        const b = baseRaw.toLowerCase();
+        const v =
+          b === 'h'
+            ? BigInt(`0x${digits}`)
+            : b === 'b'
+              ? BigInt(`0b${digits}`)
+              : b === 'o'
+                ? BigInt(`0o${digits}`)
+                : BigInt(digits);
+        return v.toString();
+      } catch {
+        return full;
+      }
     },
   );
   // Resolve SystemVerilog $clog2(...) calls from innermost outward
   for (let pass = 0; pass < 8 && /\$clog2\s*\(/.test(s); pass++) {
     const next = s.replace(/\$clog2\s*\(([^()]+)\)/g, (_, inner: string) => {
-      const v = evalParamExpr(inner, params);
+      const v = evalParamExprBigInt(inner, params);
       if (v === null) return '__ERR__';
-      const cl = v <= 1 ? 0 : Math.ceil(Math.log2(v));
-      return String(cl);
+      if (v <= 1n) return '0';
+      let rem = v - 1n;
+      let bits = 0;
+      while (rem > 0n) {
+        rem >>= 1n;
+        bits++;
+      }
+      return String(bits);
     });
     if (next === s || next.includes('__ERR__')) return null;
     s = next;
   }
+  // Substitute parameter identifiers BEFORE size-cast resolution so `NCO_ACC_WIDTH'(...)` becomes `32'(...)`
   for (const [k, v] of params.entries()) {
     s = s.replace(new RegExp(`\\b${k}\\b`, 'g'), String(v));
   }
-  const tokens = s.match(/\d+|&&|\|\||==|!=|<=|>=|<<|>>|[+\-*/%()?:<>!&|^~]/g);
+  // Strip underscores inside decimal literals like `100_000_000`
+  s = s.replace(/\b\d[\d_]*\b/g, (tok) => tok.replace(/_/g, ''));
+  // Resolve SystemVerilog size casts `<width>'(<expr>)` from innermost outward
+  for (let pass = 0; pass < 16 && /\b\d+'\s*\(/.test(s); pass++) {
+    let changed = false;
+    let out = '';
+    let i = 0;
+    while (i < s.length) {
+      const m = s.slice(i).match(/^(\d+)'\s*\(/);
+      if (m) {
+        const width = parseInt(m[1], 10);
+        const openIdx = i + m[0].length - 1;
+        let depth = 1;
+        let j = openIdx + 1;
+        while (j < s.length && depth > 0) {
+          if (s[j] === '(') depth++;
+          else if (s[j] === ')') depth--;
+          j++;
+        }
+        if (depth === 0) {
+          const inner = s.slice(openIdx + 1, j - 1);
+          const innerVal = evalParamExprBigInt(inner, params);
+          if (innerVal !== null && width >= 1 && width <= 128) {
+            const mask = (1n << BigInt(width)) - 1n;
+            const masked = innerVal & mask;
+            out += `(${masked.toString()})`;
+            i = j;
+            changed = true;
+            continue;
+          }
+        }
+      }
+      out += s[i++];
+    }
+    if (!changed) break;
+    s = out;
+  }
+
+  const tokens = s.match(/\d+|&&|\|\||==|!=|<=|>=|<<<|>>>|<<|>>|[+\-*/%()?:<>!&|^~]/g);
   if (!tokens || tokens.join('') !== s.replace(/\s+/g, '')) return null;
 
   let pos = 0;
-  const parseTernary = (): number | null => {
+  const parseTernary = (): bigint | null => {
     const cond = parseLogOr();
     if (cond === null) return null;
     if (tokens[pos] === '?') {
@@ -682,33 +733,33 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
       pos++;
       const fVal = parseTernary();
       if (fVal === null) return null;
-      return cond !== 0 ? tVal : fVal;
+      return cond !== 0n ? tVal : fVal;
     }
     return cond;
   };
-  const parseLogOr = (): number | null => {
+  const parseLogOr = (): bigint | null => {
     let left = parseLogAnd();
     if (left === null) return null;
     while (tokens[pos] === '||') {
       pos++;
       const right = parseLogAnd();
       if (right === null) return null;
-      left = left !== 0 || right !== 0 ? 1 : 0;
+      left = left !== 0n || right !== 0n ? 1n : 0n;
     }
     return left;
   };
-  const parseLogAnd = (): number | null => {
+  const parseLogAnd = (): bigint | null => {
     let left = parseBitOr();
     if (left === null) return null;
     while (tokens[pos] === '&&') {
       pos++;
       const right = parseBitOr();
       if (right === null) return null;
-      left = left !== 0 && right !== 0 ? 1 : 0;
+      left = left !== 0n && right !== 0n ? 1n : 0n;
     }
     return left;
   };
-  const parseBitOr = (): number | null => {
+  const parseBitOr = (): bigint | null => {
     let left = parseBitXor();
     if (left === null) return null;
     while (tokens[pos] === '|') {
@@ -719,7 +770,7 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
     }
     return left;
   };
-  const parseBitXor = (): number | null => {
+  const parseBitXor = (): bigint | null => {
     let left = parseBitAnd();
     if (left === null) return null;
     while (tokens[pos] === '^') {
@@ -730,7 +781,7 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
     }
     return left;
   };
-  const parseBitAnd = (): number | null => {
+  const parseBitAnd = (): bigint | null => {
     let left = parseEquality();
     if (left === null) return null;
     while (tokens[pos] === '&') {
@@ -741,18 +792,18 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
     }
     return left;
   };
-  const parseEquality = (): number | null => {
+  const parseEquality = (): bigint | null => {
     let left = parseRelational();
     if (left === null) return null;
     while (tokens[pos] === '==' || tokens[pos] === '!=') {
       const op = tokens[pos++];
       const right = parseRelational();
       if (right === null) return null;
-      left = op === '==' ? (left === right ? 1 : 0) : left !== right ? 1 : 0;
+      left = op === '==' ? (left === right ? 1n : 0n) : left !== right ? 1n : 0n;
     }
     return left;
   };
-  const parseRelational = (): number | null => {
+  const parseRelational = (): bigint | null => {
     let left = parseShift();
     if (left === null) return null;
     while (
@@ -767,34 +818,39 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
       left =
         op === '<'
           ? left < right
-            ? 1
-            : 0
+            ? 1n
+            : 0n
           : op === '<='
             ? left <= right
-              ? 1
-              : 0
+              ? 1n
+              : 0n
             : op === '>'
               ? left > right
-                ? 1
-                : 0
+                ? 1n
+                : 0n
               : left >= right
-                ? 1
-                : 0;
+                ? 1n
+                : 0n;
     }
     return left;
   };
-  const parseShift = (): number | null => {
+  const parseShift = (): bigint | null => {
     let left = parseAdd();
     if (left === null) return null;
-    while (tokens[pos] === '<<' || tokens[pos] === '>>') {
+    while (
+      tokens[pos] === '<<' ||
+      tokens[pos] === '>>' ||
+      tokens[pos] === '<<<' ||
+      tokens[pos] === '>>>'
+    ) {
       const op = tokens[pos++];
       const right = parseAdd();
-      if (right === null) return null;
-      left = op === '<<' ? left << right : left >> right;
+      if (right === null || right < 0n || right > 128n) return null;
+      left = op === '<<' || op === '<<<' ? left << right : left >> right;
     }
     return left;
   };
-  const parseAdd = (): number | null => {
+  const parseAdd = (): bigint | null => {
     let left = parseTerm();
     if (left === null) return null;
     while (pos < tokens.length && (tokens[pos] === '+' || tokens[pos] === '-')) {
@@ -805,7 +861,7 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
     }
     return left;
   };
-  const parseTerm = (): number | null => {
+  const parseTerm = (): bigint | null => {
     let left = parseFactor();
     if (left === null) return null;
     while (
@@ -814,12 +870,12 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
     ) {
       const op = tokens[pos++];
       const right = parseFactor();
-      if (right === null || ((op === '/' || op === '%') && right === 0)) return null;
-      left = op === '*' ? left * right : op === '/' ? Math.trunc(left / right) : left % right;
+      if (right === null || ((op === '/' || op === '%') && right === 0n)) return null;
+      left = op === '*' ? left * right : op === '/' ? left / right : left % right;
     }
     return left;
   };
-  const parseFactor = (): number | null => {
+  const parseFactor = (): bigint | null => {
     if (tokens[pos] === '(') {
       pos++;
       const inner = parseTernary();
@@ -839,7 +895,7 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
     if (tokens[pos] === '!') {
       pos++;
       const inner = parseFactor();
-      return inner === null ? null : inner === 0 ? 1 : 0;
+      return inner === null ? null : inner === 0n ? 1n : 0n;
     }
     if (tokens[pos] === '~') {
       pos++;
@@ -848,11 +904,18 @@ function evalParamExpr(expr: string, params: Map<string, number>): number | null
     }
     const tok = tokens[pos++];
     if (!tok || !/^\d+$/.test(tok)) return null;
-    return parseInt(tok, 10);
+    return BigInt(tok);
   };
 
   const val = parseTernary();
-  return val !== null && pos === tokens.length && Number.isFinite(val) ? Math.trunc(val) : null;
+  return val !== null && pos === tokens.length ? val : null;
+}
+
+function evalParamExpr(expr: string, params: Map<string, number>): number | null {
+  const big = evalParamExprBigInt(expr, params);
+  if (big === null) return null;
+  const num = Number(big);
+  return Number.isSafeInteger(num) ? num : null;
 }
 
 function parseWidthSpec(spec: string | undefined, params: Map<string, number>): number {
@@ -1980,6 +2043,8 @@ function extractAndSynthesizeAlwaysBlocks(
   latches: ParsedLatch[],
   warnings: string[],
   structVars?: Map<string, SvStructType>,
+  modFunctions?: Map<string, PureSvFunction>,
+  evalConstFn?: (expr: string, p: Map<string, number>) => number | null,
 ): string {
   const re = /\b(always_comb|always_ff|always_latch|always)\b/g;
   let rest = '';
@@ -2022,9 +2087,19 @@ function extractAndSynthesizeAlwaysBlocks(
     last = blk.end;
     re.lastIndex = last;
 
-    // Statically unroll compile-time `for` loops, expand whole-struct procedural assignments, & flatten unpacked array accesses!
+    // Statically unroll compile-time `for` loops, inline pure combinational functions (so `atan_lut(k)` folds to constants!),
+    // expand whole-struct procedural assignments, & flatten unpacked array accesses!
+    let unrolledInner = unrollForLoops(blk.inner, params);
+    if (modFunctions && modFunctions.size > 0) {
+      unrolledInner = inlinePureFunctionCalls(
+        unrolledInner,
+        modFunctions,
+        params,
+        evalConstFn ?? evalParamExpr,
+      );
+    }
     const expandedInner = flattenArrayAccesses(
-      expandProceduralStructAssigns(unrollForLoops(blk.inner, params), structVars),
+      expandProceduralStructAssigns(unrolledInner, structVars),
       arrayDecls,
       params,
     );
@@ -2998,10 +3073,8 @@ function parseModules(
     // 1. Strip non-synthesizable statements (assert, initial, final, task, function, $display, etc.)
     let synthBody = stripNonSynthesizable(rawBody);
 
-    // 1a. Inline pure combinational functions, expand `inside` operator, & resolve `$bits(...)`
-    if (modFunctions.size > 0) {
-      synthBody = inlinePureFunctionCalls(synthBody, modFunctions, params, evalWithBits);
-    }
+    // 1a. Expand `inside` operator & resolve `$bits(...)` (pure combinational functions inside `always` are
+    // inlined AFTER `for`-loop unrolling so `atan_lut(k)` folds to direct constants; non-always calls are inlined below!)
     synthBody = expandInsideExpressions(synthBody);
     synthBody = resolveBitsCalls(synthBody, buildBitWidthLookup());
 
@@ -3042,7 +3115,10 @@ function parseModules(
             connEntries.forEach((ce, idx) => {
               const named = ce.trim().match(/^\.(\w+)\s*\(([\s\S]*)\)$/);
               if (named) {
-                assigns.push({ lhs: `${instName}__${named[1]}`, rhs: named[2].trim() || named[1] });
+                const rhsSig = named[2].trim();
+                if (rhsSig) {
+                  assigns.push({ lhs: `${instName}__${named[1]}`, rhs: rhsSig });
+                }
               } else if (ifaceDef.headerPorts[idx]) {
                 assigns.push({
                   lhs: `${instName}__${ifaceDef.headerPorts[idx].name}`,
@@ -3073,6 +3149,7 @@ function parseModules(
       string,
       { elemWidth: number; size: number; addrBits: number; signed: boolean }
     >();
+    const oversizedCandidateMems = new Map<string, { elemWidth: number; size: number }>();
     const memInitMap = new Map<string, number[]>();
     const allScannedArrays = new Map<string, ArrayDeclInfo>();
     const inlineInitDeclRanges: { start: number; end: number; memName: string }[] = [];
@@ -3130,9 +3207,7 @@ function parseModules(
                 }
                 memInitMap.set(arrName, dataArr);
               } else if (size > MAX_MEM_DEPTH || elemWidth > 32) {
-                warnings.push(
-                  `[${modName}] 配列 "${arrName}" (深さ ${size}, ${elemWidth}bit) は現在の上限 (${MAX_MEM_DEPTH}ワード / 32bit) を超えているため RAM/ROM 推論をスキップしました。`,
-                );
+                oversizedCandidateMems.set(arrName, { elemWidth, size });
               }
             }
           }
@@ -3160,9 +3235,9 @@ function parseModules(
 
     // 1c. Determine which 1D candidate arrays use runtime (non-constant) indexing -> infer native RAM / ROM gates!
     const inferredMemNames = new Set<string>();
-    if (candidateMems.size > 0) {
-      // Unroll compile-time `for` loops temporarily so constant-indexed shift registers / FIR pipes
-      // (like `pipe[i] <= pipe[i-1]`) are NOT misclassified as dynamic RAMs.
+    if (candidateMems.size > 0 || oversizedCandidateMems.size > 0) {
+      // Unroll compile-time `for` loops temporarily so constant-indexed shift registers / FIR / CIC pipes
+      // (like `pipe[i] <= pipe[i-1]` or `integ_reg[i] <= integ_reg[i] + integ_reg[i-1]`) are NOT misclassified as dynamic RAMs.
       const unrolledPreview = unrollForLoops(synthBody, params);
       for (const memName of candidateMems.keys()) {
         // Strip the declaration itself before scanning for runtime accesses
@@ -3174,6 +3249,24 @@ function parseModules(
             inferredMemNames.add(memName);
             break;
           }
+        }
+      }
+      // Only warn about skipped RAM/ROM inference for oversized arrays that actually use runtime indexing
+      for (const [arrName, meta] of oversizedCandidateMems.entries()) {
+        const accessRe = new RegExp(`\\b${arrName}\\s*\\[([^\\[\\]:]+)\\]`, 'g');
+        let am: RegExpExecArray | null;
+        let hasRuntimeIndex = false;
+        while ((am = accessRe.exec(unrolledPreview)) !== null) {
+          const idxExpr = am[1].trim();
+          if (evalParamExpr(idxExpr, params) === null) {
+            hasRuntimeIndex = true;
+            break;
+          }
+        }
+        if (hasRuntimeIndex) {
+          warnings.push(
+            `[${modName}] 配列 "${arrName}" (深さ ${meta.size}, ${meta.elemWidth}bit) は現在の上限 (${MAX_MEM_DEPTH}ワード / 32bit) を超えているため RAM/ROM 推論をスキップしました。`,
+          );
         }
       }
     }
@@ -3458,7 +3551,7 @@ function parseModules(
     }
 
     // 2. Extract & synthesize always_comb / always / always_ff / always_latch blocks
-    const body = extractAndSynthesizeAlwaysBlocks(
+    let body = extractAndSynthesizeAlwaysBlocks(
       synthBody,
       modName,
       params,
@@ -3468,7 +3561,12 @@ function parseModules(
       latches,
       warnings,
       structVars,
+      modFunctions,
+      evalWithBits,
     );
+    if (modFunctions.size > 0) {
+      body = inlinePureFunctionCalls(body, modFunctions, params, evalWithBits);
+    }
 
     const statements = body
       .split(';')
@@ -3666,7 +3764,8 @@ function parseModules(
           for (const rc of rawConns) {
             const named = rc.match(/^\.(\w+)\s*\(\s*([\s\S]*?)\s*\)$/);
             if (named) {
-              conns.push({ portName: named[1], signal: named[2] || named[1] });
+              // Empty `.port()` means explicitly unconnected — NEVER fall back to same-named signal!
+              conns.push({ portName: named[1], signal: named[2] });
             } else if (rc === '.*') {
               hasWildcard = true;
             } else if (/^\.\w+$/.test(rc)) {
@@ -3815,8 +3914,8 @@ function parseVerilogLiteral(
     }
     return { value: digits, width: w };
   }
-  if (/^\d+$/.test(expr)) {
-    return { value: expr };
+  if (/^\d[\d_]*$/.test(expr)) {
+    return { value: expr.replace(/_/g, '') };
   }
   return null;
 }
@@ -4842,8 +4941,10 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         const inW = Math.max(1, Math.min(64, Math.max(leftW, rightW)));
         const leftRaw = buildExprGate(lhsStr, ctx, leftW, depth + 1);
         const rightRaw = buildExprGate(rhsStr, ctx, rightW, depth + 1);
-        const isSignedLit = (s: string) =>
-          /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
+        const isSignedLit = (s: string) => {
+          const t = stripOuterParens(s);
+          return /^-?\d[\d_]*$/.test(t) || /^-?\d[\d_]*'s[bhdo]/i.test(t);
+        };
         const leftSigned = isExprSigned(lhsStr, leftRaw);
         const rightSigned = isExprSigned(rhsStr, rightRaw);
         const isSigned =
@@ -5013,8 +5114,10 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         }
         const leftRaw = buildExprGate(lhsStr, ctx, cmpW);
         const rightRaw = buildExprGate(rhsStr, ctx, cmpW);
-        const isSignedLit = (s: string) =>
-          /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
+        const isSignedLit = (s: string) => {
+          const t = stripOuterParens(s);
+          return /^-?\d[\d_]*$/.test(t) || /^-?\d[\d_]*'s[bhdo]/i.test(t);
+        };
         const leftSigned = isExprSigned(lhsStr, leftRaw);
         const rightSigned = isExprSigned(rhsStr, rightRaw);
         const isSigned =
@@ -5106,8 +5209,10 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         const leftW = inferExprWidth(lhsStr, ctx.netWidths, bitWidth, ctx.params);
         const rightW = inferExprWidth(rhsStr, ctx.netWidths, bitWidth, ctx.params);
         const opW = Math.max(leftW, rightW);
-        const isSignedLit = (s: string) =>
-          /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
+        const isSignedLit = (s: string) => {
+          const t = stripOuterParens(s);
+          return /^-?\d[\d_]*$/.test(t) || /^-?\d[\d_]*'s[bhdo]/i.test(t);
+        };
         const rawLeftProbe = stripOuterParens(lhsStr);
         const rawRightProbe = stripOuterParens(rhsStr);
         const likelySigned =
@@ -6798,8 +6903,26 @@ export function importVerilogFilesToCircuits(
     };
   }
 
+  // Sort modules bottom-up (leaf submodules first, parent modules last) so every child's
+  // finalized gates, bounds, and symbol pins are settled BEFORE any parent routes wires to it!
+  const parsedByModName = new Map(parsed.map((pm) => [pm.name, pm]));
+  const synthOrder: typeof parsed = [];
+  const visitState = new Map<string, 1 | 2>();
+  const visitMod = (pm: (typeof parsed)[number]) => {
+    const st = visitState.get(pm.name);
+    if (st === 2 || st === 1) return;
+    visitState.set(pm.name, 1);
+    for (const inst of pm.instances) {
+      const child = parsedByModName.get(inst.moduleName);
+      if (child) visitMod(child);
+    }
+    visitState.set(pm.name, 2);
+    synthOrder.push(pm);
+  };
+  for (const pm of parsed) visitMod(pm);
+
   // Second pass: synthesize internal gates, FFs/Registers, submodule instances, auto-layout, and route wires
-  for (const pm of parsed) {
+  for (const pm of synthOrder) {
     const cid = nameToId.get(pm.name)!;
     const doc = tempProject.circuits[cid];
     const gates = doc.gates;
@@ -7182,7 +7305,14 @@ export function importVerilogFilesToCircuits(
 
       inst.conns.forEach((conn, cIdx) => {
         const sigTrim = conn.signal.trim();
-        if (!sigTrim) return;
+        if (!sigTrim) {
+          // Explicitly unconnected `.port()`: mark connected so wildcard `.*` does not auto-wire it
+          if (conn.portName) {
+            connectedPinNames.add(conn.portName);
+            connectedGroupNames.add(conn.portName);
+          }
+          return;
+        }
 
         // Expand grouped array / struct / interface port connections (e.g. `.in_arr(src_arr)`, `.pkt(my_pkt)`, `.m_bus(link_if)`)
         const group = conn.portName ? targetGroups?.get(conn.portName) : undefined;

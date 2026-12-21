@@ -117,7 +117,7 @@ const HDL_KEYWORDS = new Set([
 function highlightHdlLine(line: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   const tokenRe =
-    /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|`[a-zA-Z_]\w*|\$[a-zA-Z_]\w*|\b\d+'s?[bhdoBHDO][0-9a-fA-FxXzZ_?]+\b|\b'[01xXzZ]\b|\b\d+\b|\b[a-zA-Z_]\w*\b)/g;
+    /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|`[a-zA-Z_]\w*|\$[a-zA-Z_]\w*|\b\d[\d_]*'[sS]?[bhdoBHDO][0-9a-fA-FxXzZ_?]+\b|'[01xXzZ?]\b|\b\d[\d_]*\.\d[\d_]*(?:[eE][+-]?\d+)?\b|\b\d[\d_]*\b|\b[a-zA-Z_]\w*\b)/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   let key = 0;

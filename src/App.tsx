@@ -40,6 +40,7 @@ import {
   NewProjectChoice,
   shouldConfirmBeforeLoadSample,
   shouldConfirmBeforeNewProject,
+  shouldConfirmBeforeOpenCloudProject,
 } from './core/projectLifecycle';
 import { resolveOpenTabIds } from './core/tabs';
 import { GateInstance, GateType, Point, ProjectDocument, Wire } from './core/types';
@@ -154,7 +155,10 @@ export const App: React.FC = () => {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showConflictModal, setShowConflictModal] = useState(false);
   const [pendingReplaceAction, setPendingReplaceAction] = useState<
-    null | { kind: 'new_project' } | { kind: 'load_sample' }
+    | null
+    | { kind: 'new_project' }
+    | { kind: 'load_sample' }
+    | { kind: 'open_cloud'; projectId: string; projectName?: string }
   >(null);
   const pristineBlankFpRef = useRef<string | null>(null);
   const [hdlSourceCircuitId, setHdlSourceCircuitId] = useState<string | null>(null);
@@ -858,37 +862,65 @@ export const App: React.FC = () => {
     setPendingReplaceAction({ kind: 'load_sample' });
   };
 
+  const handleRequestOpenCloudProject = (projectId: string) => {
+    const isPristineBlank =
+      pristineBlankFpRef.current !== null && JSON.stringify(project) === pristineBlankFpRef.current;
+    const needConfirm = shouldConfirmBeforeOpenCloudProject({
+      targetProjectId: projectId,
+      syncStatus: cloudSync.syncState.status,
+      linkedProjectId: cloudSync.syncState.projectId,
+      isPristineBlank,
+    });
+    if (!needConfirm) {
+      void cloudSync.openCloudProject(projectId);
+      return;
+    }
+    const targetName = cloudSync.cloudProjects.find((p) => p.id === projectId)?.name;
+    setPendingReplaceAction({ kind: 'open_cloud', projectId, projectName: targetName });
+  };
+
   const handleReplaceChoice = async (choice: NewProjectChoice) => {
     const action = pendingReplaceAction;
     if (choice === 'cancel' || !action) {
       setPendingReplaceAction(null);
       return;
     }
-    const execute = (msg: string) => {
+    const execute = async (msg: string) => {
       if (action.kind === 'load_sample') {
         applySampleProject(msg);
+      } else if (action.kind === 'open_cloud') {
+        pristineBlankFpRef.current = null;
+        setPendingReplaceAction(null);
+        await cloudSync.openCloudProject(action.projectId);
+        if (msg) store.showToast(msg);
       } else {
         resetToBlankProject(msg);
       }
     };
     const doneLabel =
-      action.kind === 'load_sample' ? 'サンプルを読み込みました' : '新規プロジェクトを作成しました';
+      action.kind === 'load_sample'
+        ? 'サンプルを読み込みました'
+        : action.kind === 'open_cloud'
+          ? `クラウドプロジェクト「${action.projectName ?? ''}」を開きました`
+          : '新規プロジェクトを作成しました';
     if (choice === 'save_cloud') {
       const saved = await cloudSync.saveToCloudNow();
       if (saved) {
-        execute(`クラウドへ保存し、${doneLabel}`);
+        await execute(`クラウドへ保存し、${doneLabel}`);
       }
       return;
     }
     if (choice === 'save_local') {
       handleSaveProject();
-      execute(`ローカルへ保存し、${doneLabel}`);
+      await execute(`ローカルへ保存し、${doneLabel}`);
       return;
     }
-    execute(
+    await execute(
       action.kind === 'load_sample'
         ? '前のタブを閉じてサンプルを読み込みました'
-        : '前のプロジェクトを破棄し、新規プロジェクトを作成しました',
+        : action.kind === 'open_cloud'
+          ? ''
+          : '前のプロジェクトを破棄し、新規プロジェクトを作成しました',
     );
   };
 
@@ -1006,7 +1038,7 @@ export const App: React.FC = () => {
           onRefreshCloudProjects: () => void cloudSync.refreshCloudProjects(),
           onSaveToCloudNow: () => void cloudSync.saveToCloudNow(),
           onSaveAsNewCloudProject: () => void cloudSync.saveAsNewCloudProject(),
-          onOpenCloudProject: (id) => void cloudSync.openCloudProject(id),
+          onOpenCloudProject: (id) => handleRequestOpenCloudProject(id),
           onOpenConflictModal: () => setShowConflictModal(true),
           onSignOut: () => void cloudSync.signOut(),
         }}
@@ -1433,6 +1465,11 @@ export const App: React.FC = () => {
       {pendingReplaceAction && (
         <NewProjectModal
           mode={pendingReplaceAction.kind}
+          targetProjectName={
+            pendingReplaceAction.kind === 'open_cloud'
+              ? pendingReplaceAction.projectName
+              : undefined
+          }
           openTabCount={resolveOpenTabIds(project).length}
           projectName={project.name}
           userLoggedIn={Boolean(cloudSync.user)}

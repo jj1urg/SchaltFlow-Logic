@@ -26,6 +26,7 @@ import {
   resolveCircuitSymbolPins,
 } from '../core/catalog';
 import { formatWatchValue, sampleWatchedSignals, WatchRadix, WatchTarget } from '../core/debug';
+import { clampMemAddrBits, MAX_MEM_ADDR_BITS } from '../core/memoryData';
 import { OverbarText } from './OverbarText';
 import {
   BIT_X,
@@ -1241,10 +1242,10 @@ const GateInspector: React.FC<{
               <input
                 type="number"
                 min={1}
-                max={8}
+                max={MAX_MEM_ADDR_BITS}
                 value={p.addrBits ?? 4}
                 onChange={(e) =>
-                  onUpdate({}, { addrBits: Math.max(1, Math.min(8, Number(e.target.value) || 4)) })
+                  onUpdate({}, { addrBits: clampMemAddrBits(Number(e.target.value), 4) })
                 }
               />
             </div>

@@ -1,5 +1,11 @@
 import { getGatePins, getInterfaceTotalWidth, getMuxConfig, getPinWorldPos } from './catalog';
 import {
+  clampMemAddrBits,
+  getDataBitMask,
+  materializeMemoryArray,
+  readMemoryWord,
+} from './memoryData';
+import {
   addVectors,
   BIT_0,
   BIT_1,
@@ -532,12 +538,13 @@ export function simulateCompiledCircuit(
       }
     }
     if (gate.type === 'RAM') {
-      const size = 1 << Math.max(1, Math.min(8, gate.props.addrBits ?? 4));
+      const size = 1 << clampMemAddrBits(gate.props.addrBits, 4);
       if (!seqState.ramData[gate.id] || seqState.ramData[gate.id].length !== size) {
-        const init = gate.props.memoryData ?? [];
-        const arr = new Array<number>(size).fill(0);
-        for (let i = 0; i < Math.min(size, init.length); i++) arr[i] = init[i];
-        seqState.ramData[gate.id] = arr;
+        seqState.ramData[gate.id] = materializeMemoryArray(
+          gate.props,
+          size,
+          getDataBitMask(gate.props.dataBits),
+        );
       }
     }
   }
@@ -974,7 +981,7 @@ export function simulateCompiledCircuit(
       }
 
       case 'RAM': {
-        const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
+        const ab = clampMemAddrBits(p.addrBits, 4);
         const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
         const size = 1 << ab;
         const mem = seqState.ramData[gate.id] ?? new Array<number>(size).fill(0);
@@ -994,10 +1001,9 @@ export function simulateCompiledCircuit(
       }
 
       case 'ROM': {
-        const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
+        const ab = clampMemAddrBits(p.addrBits, 4);
         const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
         const size = 1 << ab;
-        const mem = p.memoryData ?? [];
         const addrVal = readPinFn(gate.id, 'addr', ab);
         const addr = toUnsignedInt(addrVal);
         const oeRaw = readPinFn(gate.id, 'oe', 1).bits[0];
@@ -1007,7 +1013,7 @@ export function simulateCompiledCircuit(
         } else if (oe !== BIT_1 || addr === null) {
           drivePinFn(gate.id, 'dout', makeUniform(BIT_X, db));
         } else {
-          drivePinFn(gate.id, 'dout', fromInt(mem[addr % size] ?? 0, db));
+          drivePinFn(gate.id, 'dout', fromInt(readMemoryWord(p, addr % size), db));
         }
         break;
       }
@@ -1526,7 +1532,7 @@ export function simulateCompiledCircuit(
           }
         }
       } else if (gate.type === 'RAM') {
-        const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
+        const ab = clampMemAddrBits(p.addrBits, 4);
         const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
         const size = 1 << ab;
         const addr = toUnsignedInt(readPin(gate.id, 'addr', ab));

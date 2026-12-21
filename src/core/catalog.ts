@@ -1,3 +1,4 @@
+import { clampMemAddrBits } from './memoryData';
 import {
   CircuitDocument,
   GateCategory,
@@ -1300,7 +1301,7 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
     }
 
     case 'RAM': {
-      const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
+      const ab = clampMemAddrBits(p.addrBits, 4);
       const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
       return [
         { id: 'addr', name: 'A', dir: 'in', side: 'left', x: -hw, y: -30, bitWidth: ab },
@@ -1313,7 +1314,7 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
     }
 
     case 'ROM': {
-      const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
+      const ab = clampMemAddrBits(p.addrBits, 4);
       const db = Math.max(1, Math.min(32, p.dataBits ?? 4));
       return [
         { id: 'addr', name: 'A', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: ab },

@@ -22,6 +22,14 @@ import {
 } from './hdlPreprocess';
 import { overbarToIdentString } from './labelFormat';
 import { fromLiteral, toBinString } from './logic4';
+import {
+  clampMemAddrBits,
+  encodeMemoryProps,
+  getDataBitMask,
+  MAX_MEM_ADDR_BITS,
+  MAX_MEM_DEPTH,
+  readMemoryWord,
+} from './memoryData';
 import { createBatchWireRouter } from './routing';
 import {
   CircuitDocument,
@@ -2235,6 +2243,7 @@ function extractConstMemArrays(
   code: string,
   params: Map<string, number>,
   outMap: Map<string, ConstMemArray>,
+  warnings?: string[],
 ): void {
   const re =
     /\b(?:localparam|parameter)\s+(?:(?:logic|bit|reg|wire|int|integer)\s+)?(?:(signed|unsigned)\s+)?(\[[^\]]+\]\s*)?(\w+)\s*\[([^\]]+)\]\s*=\s*'\{([\s\S]*?)\}\s*;/g;
@@ -2246,7 +2255,13 @@ function extractConstMemArrays(
     const dims = parseDimBrackets(`[${m[4]}]`, params);
     if (dims.length !== 1 || dims[0][0] !== 0) continue;
     const size = dims[0][1] + 1;
-    if (size < 2 || size > 256 || elemWidth < 1 || elemWidth > 32) continue;
+    if (size < 2 || elemWidth < 1) continue;
+    if (size > MAX_MEM_DEPTH || elemWidth > 32) {
+      warnings?.push(
+        `定数配列 "${name}" (深さ ${size}, ${elemWidth}bit) は現在の上限 (${MAX_MEM_DEPTH}ワード / 32bit) を超えているため ROM 推論をスキップしました。`,
+      );
+      continue;
+    }
     const addrBits = Math.max(1, Math.ceil(Math.log2(size)));
     const dataArr = Array.from({ length: 1 << addrBits }, () => 0);
     fillArrayInitLiteral(m[5], dataArr, size, elemWidth, params);
@@ -2561,7 +2576,7 @@ function parseModules(
         if (val !== null) fileParams.set(pName, val);
       }
     }
-    extractConstMemArrays(withoutModules, fileParams, fileConstArrays);
+    extractConstMemArrays(withoutModules, fileParams, fileConstArrays, warnings);
   }
   const clean = extractSvTypeDefs(cleanRaw, fileParams, fileEnums, fileStructs);
   const modules: ParsedModule[] = [];
@@ -3097,7 +3112,7 @@ function parseModules(
             allScannedArrays.set(arrName, { elemWidth, dims, signed: isSigned });
             if (dims.length === 1 && dims[0][0] === 0) {
               const size = dims[0][1] + 1;
-              if (size >= 2 && size <= 256 && elemWidth >= 1 && elemWidth <= 32) {
+              if (size >= 2 && size <= MAX_MEM_DEPTH && elemWidth >= 1 && elemWidth <= 32) {
                 const addrBits = Math.max(1, Math.ceil(Math.log2(size)));
                 candidateMems.set(arrName, { elemWidth, size, addrBits, signed: isSigned });
                 const dataArr = Array.from({ length: 1 << addrBits }, () => 0);
@@ -3114,6 +3129,10 @@ function parseModules(
                   }
                 }
                 memInitMap.set(arrName, dataArr);
+              } else if (size > MAX_MEM_DEPTH || elemWidth > 32) {
+                warnings.push(
+                  `[${modName}] 配列 "${arrName}" (深さ ${size}, ${elemWidth}bit) は現在の上限 (${MAX_MEM_DEPTH}ワード / 32bit) を超えているため RAM/ROM 推論をスキップしました。`,
+                );
               }
             }
           }
@@ -3126,7 +3145,7 @@ function parseModules(
 
     // Also register package-level & module-local `localparam` constant ROM arrays (e.g. `COEFF[tap_cnt]`)
     const modConstArrays = new Map<string, ConstMemArray>(fileConstArrays);
-    extractConstMemArrays(rawBody, params, modConstArrays);
+    extractConstMemArrays(rawBody, params, modConstArrays, warnings);
     for (const [arrName, ca] of modConstArrays.entries()) {
       if (!candidateMems.has(arrName) && new RegExp(`\\b${arrName}\\s*\\[`).test(synthBody)) {
         candidateMems.set(arrName, {
@@ -4176,7 +4195,7 @@ function tryBuildConstantRom(expr: string, ctx: SynthContext, bitWidth: number):
     Math.max(2, Math.ceil(Math.log2(maxKey + 1))),
     ctx.params,
   );
-  if (inferredSelW < 2 || inferredSelW > 8) return null;
+  if (inferredSelW < 2 || inferredSelW > MAX_MEM_ADDR_BITS) return null;
 
   const addrBits = inferredSelW;
   const maxSlots = 1 << addrBits;
@@ -4223,7 +4242,7 @@ function tryBuildConstantRom(expr: string, ctx: SynthContext, bitWidth: number):
     props: {
       addrBits,
       dataBits: bitWidth,
-      memoryData,
+      ...encodeMemoryProps(memoryData, getDataBitMask(bitWidth)),
     },
   });
   addNetSink(ctx.netPinMap, selNet, { gateId: gid, pinId: 'addr' });
@@ -6379,7 +6398,7 @@ export function importVerilogFilesToCircuits(
         if (val !== null) sharedParams.set(pName, val);
       }
     }
-    extractConstMemArrays(withoutModules, sharedParams, sharedConstArrays);
+    extractConstMemArrays(withoutModules, sharedParams, sharedConstArrays, warnings);
     extractSvTypeDefs(withoutModules, sharedParams, sharedEnums, sharedStructs);
   }
   // Second pass over full file text in case typedefs are defined inside files alongside modules
@@ -7040,7 +7059,7 @@ export function importVerilogFilesToCircuits(
         props: {
           addrBits: mem.addrBits,
           dataBits: mem.dataBits,
-          memoryData: [...mem.memoryData],
+          ...encodeMemoryProps(mem.memoryData, getDataBitMask(mem.dataBits)),
         },
       });
       const addrRaw = buildExprGate(mem.addrExpr, ctx, mem.addrBits);
@@ -8631,11 +8650,10 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
         case 'ROM': {
           const dout = getOutNet('dout');
           if (!dout) break;
-          const ab = Math.max(1, Math.min(8, g.props.addrBits ?? 4));
+          const ab = clampMemAddrBits(g.props.addrBits, 4);
           const db = Math.max(1, Math.min(32, g.props.dataBits ?? 4));
           const size = 1 << ab;
-          const mask = db >= 32 ? 0xffffffff : ((1 << db) - 1) >>> 0;
-          const mem = g.props.memoryData ?? [];
+          const mask = getDataBitMask(db);
           const addr = getNet('addr', `${ab}'d0`);
           const oe = getConnectedNet('oe');
           const romVar = allocIdent(`${inst}_data`, `rom_data_${idx++}`);
@@ -8644,7 +8662,7 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           bodyLines.push(`  always @(*) begin`);
           bodyLines.push(`    case (${addr})`);
           for (let a = 0; a < size; a++) {
-            const val = (mem[a] ?? 0) & mask;
+            const val = (readMemoryWord(g.props, a) & mask) >>> 0;
             if (val !== 0) {
               bodyLines.push(`      ${ab}'d${a}: ${romVar} = ${db}'h${val.toString(16)};`);
             }
@@ -8663,11 +8681,10 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           const dout = getOutNet('dout');
           const we = getConnectedNet('we');
           if (!dout && !we) break;
-          const ab = Math.max(1, Math.min(8, g.props.addrBits ?? 4));
+          const ab = clampMemAddrBits(g.props.addrBits, 4);
           const db = Math.max(1, Math.min(32, g.props.dataBits ?? 4));
           const size = 1 << ab;
-          const mask = db >= 32 ? 0xffffffff : ((1 << db) - 1) >>> 0;
-          const mem = g.props.memoryData ?? [];
+          const mask = getDataBitMask(db);
           const addr = getNet('addr', `${ab}'d0`);
           const din = getNet('din', `${db}'d0`);
           const clk = getNet('clk', "1'b0");
@@ -8677,7 +8694,7 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           localDecls.push(`  reg ${widthRange(db)}${ramVar} [0:${size - 1}];`);
           const nonZeroEntries: [number, number][] = [];
           for (let a = 0; a < size; a++) {
-            const val = (mem[a] ?? 0) & mask;
+            const val = (readMemoryWord(g.props, a) & mask) >>> 0;
             if (val !== 0) nonZeroEntries.push([a, val]);
           }
           if (nonZeroEntries.length > 0) {

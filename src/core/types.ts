@@ -132,8 +132,10 @@ export interface GateProps {
   /** Memory configuration (RAM/ROM) */
   addrBits?: number;
   dataBits?: number;
-  /** Initial / current memory contents as hex strings indexed by address */
+  /** Initial / current memory contents indexed by address (trailing zeros omitted) */
   memoryData?: number[];
+  /** Sparse memory contents (`addr -> value`) for large low-density RAM/ROM */
+  memorySparse?: Record<string, number>;
   /** Subcircuit reference */
   subcircuitId?: string;
   displayMode?: SubcircuitDisplayMode;

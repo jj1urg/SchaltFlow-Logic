@@ -1385,8 +1385,8 @@ export const App: React.FC = () => {
           gate={memoryGate}
           liveRam={memoryGate.type === 'RAM' ? snapshot?.ramData[memoryGate.id] : undefined}
           onClose={() => setMemoryGateId(null)}
-          onSave={(data) => {
-            store.updateGate(memoryGate.id, {}, { memoryData: data });
+          onSave={(patch) => {
+            store.updateGate(memoryGate.id, {}, patch);
             store.resetSequentialState();
           }}
         />

@@ -28,6 +28,14 @@ import {
   inspectHdlSourceFile,
   listModuleNamesInFiles,
 } from '../core/hdl';
+import {
+  clampMemAddrBits,
+  encodeMemoryProps,
+  getDataBitMask,
+  getMemoryPageRange,
+  HEX_EDITOR_PAGE_SIZE,
+  materializeMemoryArray,
+} from '../core/memoryData';
 import { SAMPLE_VERILOG_SNIPPET } from '../core/samples';
 import {
   CircuitDocument,
@@ -886,35 +894,58 @@ export const MemoryEditorModal: React.FC<{
   gate: GateInstance;
   liveRam?: number[];
   onClose: () => void;
-  onSave: (memoryData: number[]) => void;
+  onSave: (patch: { memoryData?: number[]; memorySparse?: Record<string, number> }) => void;
 }> = ({ gate, liveRam, onClose, onSave }) => {
-  const addrBits = Math.max(1, Math.min(8, gate.props.addrBits ?? 4));
+  const addrBits = clampMemAddrBits(gate.props.addrBits, 4);
   const dataBits = Math.max(1, Math.min(32, gate.props.dataBits ?? 4));
   const size = 1 << addrBits;
-  const maxVal = dataBits >= 32 ? 0xffffffff : ((1 << dataBits) - 1) >>> 0;
+  const maxVal = getDataBitMask(dataBits);
   const hexDigits = Math.ceil(dataBits / 4);
+  const addrHexDigits = Math.max(2, Math.ceil(addrBits / 4));
 
   const [cells, setCells] = useState<number[]>(() => {
-    const base = liveRam ?? gate.props.memoryData ?? [];
-    return Array.from({ length: size }, (_, i) => (base[i] ?? 0) & maxVal);
+    if (liveRam) {
+      return Array.from({ length: size }, (_, i) => ((liveRam[i] ?? 0) & maxVal) >>> 0);
+    }
+    return materializeMemoryArray(gate.props, size, maxVal);
   });
+  const [pageIndex, setPageIndex] = useState(0);
+  const [jumpInput, setJumpInput] = useState('');
+
+  const page = getMemoryPageRange(size, pageIndex, HEX_EDITOR_PAGE_SIZE);
+  const nonZeroCount = useMemo(() => {
+    let n = 0;
+    for (let i = 0; i < cells.length; i++) if (cells[i] !== 0) n += 1;
+    return n;
+  }, [cells]);
 
   const updateCell = (idx: number, raw: string) => {
     const parsed = parseInt(raw, 16);
     setCells((prev) => {
       const next = prev.slice();
-      next[idx] = Number.isNaN(parsed) ? 0 : parsed & maxVal;
+      next[idx] = Number.isNaN(parsed) ? 0 : (parsed & maxVal) >>> 0;
       return next;
     });
   };
+
+  const handleJumpAddress = () => {
+    const cleaned = jumpInput.trim().replace(/^0x/i, '');
+    const addr = parseInt(cleaned, 16);
+    if (Number.isNaN(addr) || addr < 0) return;
+    const clamped = Math.min(size - 1, addr);
+    setPageIndex(Math.floor(clamped / HEX_EDITOR_PAGE_SIZE));
+  };
+
+  const visibleIndices: number[] = [];
+  for (let i = page.startAddr; i <= page.endAddr; i++) visibleIndices.push(i);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">
-            {gate.type} HEX エディタ — <OverbarText text={gate.label || gate.id} /> ({size} ×{' '}
-            {dataBits} bit)
+            {gate.type} HEX エディタ — <OverbarText text={gate.label || gate.id} /> (
+            {size.toLocaleString()} × {dataBits} bit)
           </div>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
@@ -927,23 +958,68 @@ export const MemoryEditorModal: React.FC<{
             </button>
             <button
               className="pill-btn"
-              onClick={() => setCells(Array.from({ length: size }, (_, i) => i & maxVal))}
+              onClick={() => setCells(Array.from({ length: size }, (_, i) => (i & maxVal) >>> 0))}
             >
               0, 1, 2... 連番
             </button>
+            <span className="hex-meta-pill">
+              非ゼロ: {nonZeroCount.toLocaleString()} / {size.toLocaleString()}
+            </span>
           </div>
-          <div className="hex-grid">
-            {cells.map((val, idx) => (
-              <div key={idx} className="hex-cell">
-                <span className="hex-addr">
-                  0x{idx.toString(16).toUpperCase().padStart(2, '0')}
-                </span>
+          {page.pageCount > 1 && (
+            <div className="hex-pager">
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={page.pageIndex <= 0}
+                onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+              >
+                ◀ 前ページ
+              </button>
+              <span className="hex-pager-info">
+                Page {page.pageIndex + 1} / {page.pageCount} (0x
+                {page.startAddr.toString(16).toUpperCase().padStart(addrHexDigits, '0')}–0x
+                {page.endAddr.toString(16).toUpperCase().padStart(addrHexDigits, '0')})
+              </span>
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={page.pageIndex >= page.pageCount - 1}
+                onClick={() => setPageIndex((p) => Math.min(page.pageCount - 1, p + 1))}
+              >
+                次ページ ▶
+              </button>
+              <div className="hex-jump-group">
                 <input
-                  value={val.toString(16).toUpperCase().padStart(hexDigits, '0')}
-                  onChange={(e) => updateCell(idx, e.target.value)}
+                  className="hex-jump-input"
+                  placeholder="0x100"
+                  value={jumpInput}
+                  onChange={(e) => setJumpInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleJumpAddress();
+                  }}
                 />
+                <button type="button" className="pill-btn" onClick={handleJumpAddress}>
+                  移動
+                </button>
               </div>
-            ))}
+            </div>
+          )}
+          <div className="hex-grid">
+            {visibleIndices.map((idx) => {
+              const val = cells[idx] ?? 0;
+              return (
+                <div key={idx} className="hex-cell">
+                  <span className="hex-addr">
+                    0x{idx.toString(16).toUpperCase().padStart(addrHexDigits, '0')}
+                  </span>
+                  <input
+                    value={val.toString(16).toUpperCase().padStart(hexDigits, '0')}
+                    onChange={(e) => updateCell(idx, e.target.value)}
+                  />
+                </div>
+              );
+            })}
           </div>
         </div>
         <div className="modal-footer">
@@ -953,7 +1029,7 @@ export const MemoryEditorModal: React.FC<{
           <button
             className="pill-btn active-green"
             onClick={() => {
-              onSave(cells);
+              onSave(encodeMemoryProps(cells, maxVal));
               onClose();
             }}
           >

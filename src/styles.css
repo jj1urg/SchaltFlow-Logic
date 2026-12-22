@@ -2263,12 +2263,118 @@ body,
 
 .hdl-diag-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: 5px;
-  padding: 5px 10px;
-  background: #0b1220;
+  padding: 6px 10px;
+  background: #090e1a;
   border-bottom: 1px solid var(--border-strong);
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.hdl-diag-card {
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-left: 3px solid #f87171;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.72);
+  padding: 5px 8px;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.hdl-diag-card.warning {
+  border-left-color: #fbbf24;
+}
+
+.hdl-diag-card:hover {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(148, 163, 184, 0.32);
+}
+
+.hdl-diag-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.hdl-diag-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.hdl-diag-code.error {
+  color: #f87171;
+}
+
+.hdl-diag-code.warning {
+  color: #fbbf24;
+}
+
+.hdl-diag-card-msg {
+  color: #e2e8f0;
+  font-weight: 500;
+}
+
+.hdl-diag-loc {
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.hdl-diag-arrow {
+  color: #38bdf8;
+  font-weight: 700;
+}
+
+.hdl-diag-snippet {
+  margin: 4px 0 0;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.72);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
+.hdl-diag-gutter {
+  color: #38bdf8;
+  user-select: none;
+}
+
+.hdl-diag-code-text {
+  color: #e2e8f0;
+}
+
+.hdl-diag-caret.error {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.hdl-diag-caret.warning {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.hdl-diag-help {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+
+.hdl-diag-help-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  color: #34d399;
 }
 
 .hdl-diag-item {

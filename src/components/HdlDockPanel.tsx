@@ -30,6 +30,7 @@ import {
 } from '../core/hdl';
 import {
   findSynthesisIgnoredLines,
+  formatRustHdlDiagnostic,
   HdlDiagnostic,
   HdlIgnoredLine,
   validateHdlSource,
@@ -450,7 +451,7 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
     });
   };
 
-  const jumpToLine = (lineNum: number) => {
+  const jumpToLine = (lineNum: number, colNum?: number) => {
     if (!editing && canEdit) setEditing(true);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -459,8 +460,14 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       let offset = 0;
       for (let i = 0; i < targetIdx; i++) offset += lines[i].length + 1;
       el.focus();
-      el.selectionStart = offset;
-      el.selectionEnd = offset + lines[targetIdx].length;
+      if (colNum && colNum >= 1) {
+        const colOffset = Math.min(colNum - 1, lines[targetIdx].length);
+        el.selectionStart = offset + colOffset;
+        el.selectionEnd = offset + colOffset;
+      } else {
+        el.selectionStart = offset;
+        el.selectionEnd = offset + lines[targetIdx].length;
+      }
       const scrollHost = editorScrollRef.current;
       const viewH = scrollHost?.clientHeight ?? el.clientHeight;
       const targetScroll = Math.max(0, targetIdx * 20 - viewH * 0.35);
@@ -889,19 +896,63 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       )}
       {canEdit && (diagnostics.length > 0 || ignoredLines.length > 0) && (
         <div className="hdl-diag-bar" role="status" aria-label="HDL 構文診断">
-          {diagnostics.slice(0, 4).map((d, i) => (
-            <button
-              key={`${d.line}-${i}`}
-              className={`hdl-diag-item ${d.severity}`}
-              onClick={() => jumpToLine(d.line)}
-              title="クリックして該当行へ移動"
-            >
-              <span className="hdl-diag-ln">L{d.line}</span>
-              <span className="hdl-diag-msg">{d.message}</span>
-            </button>
-          ))}
-          {diagnostics.length > 4 && (
-            <span className="hdl-diag-more">他 {diagnostics.length - 4} 件</span>
+          {diagnostics.slice(0, 6).map((d, i) => {
+            const activeFileName =
+              scope === 'project' && projFiles[safeProjIdx]?.name
+                ? projFiles[safeProjIdx].name
+                : `${circuit.name}.sv`;
+            const rust = formatRustHdlDiagnostic(d, activeSource, activeFileName);
+            const gutterW = String(rust.lineNumber).length;
+            const padGutter = ' '.repeat(gutterW);
+            const lineNumStr = String(rust.lineNumber).padStart(gutterW, ' ');
+            return (
+              <div
+                key={`${d.line}-${i}`}
+                className={`hdl-diag-card ${d.severity}`}
+                onClick={() => jumpToLine(d.line, d.column)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    jumpToLine(d.line, d.column);
+                  }
+                }}
+                title="クリックして該当箇所へ移動"
+              >
+                <div className="hdl-diag-card-head">
+                  <span className={`hdl-diag-code ${d.severity}`}>
+                    {d.severity === 'error' ? 'error' : 'warning'}
+                    {d.code ? `[${d.code}]` : ''}
+                  </span>
+                  <span className="hdl-diag-card-msg">{d.message}</span>
+                </div>
+                <div className="hdl-diag-loc">
+                  <span className="hdl-diag-arrow">--&gt;</span> {rust.location}
+                </div>
+                {rust.lineText !== null && (
+                  <pre className="hdl-diag-snippet">
+                    <span className="hdl-diag-gutter">{`${lineNumStr} | `}</span>
+                    <span className="hdl-diag-code-text">{rust.lineText}</span>
+                    {'\n'}
+                    <span className="hdl-diag-gutter">{`${padGutter} | `}</span>
+                    <span>{' '.repeat(rust.caretPadding)}</span>
+                    <span className={`hdl-diag-caret ${d.severity}`}>
+                      {'^'.repeat(rust.caretLength)}
+                      {rust.caretLabel ? ` ${rust.caretLabel}` : ''}
+                    </span>
+                  </pre>
+                )}
+                {rust.help && (
+                  <div className="hdl-diag-help">
+                    <span className="hdl-diag-help-tag">= help:</span> {rust.help}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {diagnostics.length > 6 && (
+            <span className="hdl-diag-more">他 {diagnostics.length - 6} 件の診断メッセージ</span>
           )}
           {ignoredLines.length > 0 && (
             <button

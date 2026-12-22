@@ -663,10 +663,16 @@ endmodule
       false,
     );
 
-    // Static syntax validator produces 0 errors on package-only .sv, .svh, and importing module
+    // Static syntax validator produces 0 errors on package-only .sv, .svh, and importing module (with companion files)
     expect(validateHdlSource(defsSvh.content).filter((d) => d.severity === 'error')).toEqual([]);
-    expect(validateHdlSource(pkgSv.content).filter((d) => d.severity === 'error')).toEqual([]);
-    expect(validateHdlSource(topSv.content).filter((d) => d.severity === 'error')).toEqual([]);
+    expect(
+      validateHdlSource(pkgSv.content, [defsSvh.content]).filter((d) => d.severity === 'error'),
+    ).toEqual([]);
+    expect(
+      validateHdlSource(topSv.content, [defsSvh.content, pkgSv.content]).filter(
+        (d) => d.severity === 'error',
+      ),
+    ).toEqual([]);
 
     const imported = importVerilogFilesToCircuits([defsSvh, pkgSv, topSv]);
     expect(imported.circuits).toHaveLength(1);
@@ -713,7 +719,9 @@ endmodule
     const firFile = { name: 'fir_tdm.sv', content: fs.readFileSync(firPath, 'utf8') };
 
     expect(validateHdlSource(pkgFile.content).filter((d) => d.severity === 'error')).toEqual([]);
-    expect(validateHdlSource(firFile.content).filter((d) => d.severity === 'error')).toEqual([]);
+    expect(
+      validateHdlSource(firFile.content, [pkgFile.content]).filter((d) => d.severity === 'error'),
+    ).toEqual([]);
 
     const imported = importVerilogFilesToCircuits([pkgFile, firFile]);
     expect(imported.circuits).toHaveLength(1);

@@ -127,16 +127,15 @@ describe('HDL Static Syntax Diagnostics Validator', () => {
     expect(d5.some((d) => d.severity === 'error' && d.line === 2)).toBe(true);
   });
 
-  it('5. emits warnings (not blocking errors) for undeclared signal typos on assign RHS', () => {
+  it('5. reports blocking errors for undeclared signal typos on assign RHS', () => {
     const src = [
       'module m (input logic a, input logic b, output logic y);',
       '  assign y = a & b_typo;',
       'endmodule',
     ].join('\n');
     const diags = validateHdlSource(src);
-    expect(diags.filter((d) => d.severity === 'error')).toHaveLength(0);
     expect(
-      diags.some((d) => d.severity === 'warning' && d.line === 2 && d.message.includes('b_typo')),
+      diags.some((d) => d.severity === 'error' && d.line === 2 && d.message.includes('b_typo')),
     ).toBe(true);
   });
 
@@ -338,7 +337,6 @@ describe('HDL Static Syntax Diagnostics Validator', () => {
 
     // Also verify additional real-world fm_ip & fm_hdl fixtures have zero false-positive errors
     for (const rel of [
-      'docs/test_hdl/fm_ip/adc_test.v',
       'docs/test_hdl/fm_ip/atan_cordic.v',
       'docs/test_hdl/fm_hdl/tb_cic_decimator.sv',
     ]) {
@@ -350,6 +348,19 @@ describe('HDL Static Syntax Diagnostics Validator', () => {
           [],
         );
       }
+    }
+    // adc_test.v has one genuine implicit/undeclared wire (`DAC_cDataAxisTready` at L440) and zero other errors
+    const adcPath = path.resolve(process.cwd(), 'docs/test_hdl/fm_ip/adc_test.v');
+    if (fs.existsSync(adcPath)) {
+      const adcErrs = validateHdlSource(fs.readFileSync(adcPath, 'utf8')).filter(
+        (d) => d.severity === 'error',
+      );
+      expect(adcErrs.filter((d) => d.code !== 'E0107')).toEqual([]);
+      expect(
+        adcErrs.some(
+          (d) => d.code === 'E0107' && d.line === 440 && d.message.includes('DAC_cDataAxisTready'),
+        ),
+      ).toBe(true);
     }
   });
 });

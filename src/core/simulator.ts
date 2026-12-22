@@ -459,9 +459,12 @@ export interface SimulateOptions {
   skipUnknownLoopProbe?: boolean;
   /** Persist settled net values into seqState.prevNetValues even when commitSequential is false */
   persistNetValues?: boolean;
+  /** Internal counter for bounded asynchronous ripple-clock cascading within a single tick */
+  seqCascadeDepth?: number;
 }
 
 const MAX_DEPTH = 12;
+const MAX_SEQ_CASCADE = 16;
 const MAX_DELTA_ITERATIONS = 48;
 const MAX_PROBE_ITERATIONS = 24;
 
@@ -1620,11 +1623,15 @@ export function simulateCompiledCircuit(
       }
     }
 
-    // Re-evaluate combinational outputs once if a FF/Register/RAM updated so Q is immediately visible!
+    // Re-evaluate combinational outputs AND allow bounded asynchronous ripple-clock cascading
+    // (e.g. cascaded JK-FF / T-FF ripple counters where FF1.Q/QN drives FF2.CLK) so downstream
+    // rising & falling clock edges settle on the exact triggering input edge rather than 1 tick late!
     if (anySequentialChanged) {
+      const nextCascade = (options.seqCascadeDepth ?? 0) + 1;
       return simulateCompiledCircuit(compiled, project, seqState, {
         ...options,
-        commitSequential: false,
+        commitSequential: nextCascade <= MAX_SEQ_CASCADE,
+        seqCascadeDepth: nextCascade,
         persistNetValues: true,
       });
     }
